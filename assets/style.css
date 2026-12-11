@@ -138,3 +138,5 @@ body { color: var(--fg); background: #cfd8e3; overflow: hidden; }
 #legNote .tzk { border-top-color: #4b1c8f; border-top-width: 3px; }
 #tip { max-width: 270px; }
 #tip .zone { margin: 3px 0 4px; }
+#tip b { font-weight: 700; color: #111; }
+#tip .zone { color: #35404d; }

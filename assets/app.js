@@ -794,21 +794,32 @@
     if (!f) { f = new Intl.DateTimeFormat('en-US', { timeZone: zone, hour: 'numeric', minute: '2-digit' }); shortCache.set(zone, f); }
     return f.format(ms);
   };
-  function tipHTML(d, place) {             // deliberately brief: where, which zone / local time, and the one number for the active layer
-    const head = place ? `<b>${place.name}, ${place.reg}</b>` : `<b>${d.hemi}</b>`;
-    if (d.outside) return `${head}<div class="note">Outside the data domain</div>`;
-    const nz = nowIn(d.zone), { ea, eb } = d;
-    const clk = (ev, k) => (ev.kind === 'N' ? fmtShort(ev[k], d.zone) : ev.kind === 'PD' ? 'sun up all day' : 'sun down all day');
+  function tipHTML(d, place) {             // brief: place/zone, local time, and the one value for the active layer (no coordinates)
+    if (d.outside) return place ? `<b>${place.name}, ${place.reg}</b><div class="note">Outside the data domain</div>` : `<div class="note"><b>Outside the data domain</b></div>`;
+    const nz = nowIn(d.zone), { ea, eb } = d, zname = d.zone.replace(/_/g, ' ').replace('/', ' / ');
+    const head = place ? `<b>${place.name}, ${place.reg}</b>` : `<b>${zname}</b>`;
+    const zline = place ? `${zname} · ${nz.utc}` : nz.utc;
+    const SD = 'Sun below horizon all day', SU = 'Sun above horizon all day';
+    const sp = (ev) => (ev.kind === 'PD' ? SU : ev.kind === 'PN' ? SD : null);
+    const one = (ev, k) => sp(ev) || fmtShort(ev[k], d.zone);
+    // single-date value, or "A → B" for two dates; identical special states collapse into one plain phrase
+    const pair = (label, k, dl) => {
+      const pa = sp(ea), pb = sp(eb);
+      if (pa && pa === pb) return `<b>${pa}</b>`;
+      if (pa || pb) { const f = (sv, ev) => (sv ? `<b>${sv}</b>` : `${label.toLowerCase()} <b>${one(ev, k)}</b>`); return `${f(pa, ea)} \u2192 ${f(pb, eb)}`; }
+      return `${label} <b>${one(ea, k)}</b> \u2192 <b>${one(eb, k)}</b> (<b>${dl}</b>)`;
+    };
+    const single = (label, k) => (sp(ea) ? `<b>${sp(ea)}</b>` : `${label} <b>${fmtShort(ea[k], d.zone)}</b>`);
     let line;
     switch (state.layer) {
-      case 'daylight': line = `Daylight ${fmtDur(ea.len)} \u2192 ${fmtDur(eb.len)} (${fmtDelta((eb.len - ea.len) * 60)})`; break;
-      case 'rise': line = `Sunrise ${clk(ea, 'rise')} \u2192 ${clk(eb, 'rise')} (${d.dlt('rise')})`; break;
-      case 'set': line = `Sunset ${clk(ea, 'set')} \u2192 ${clk(eb, 'set')} (${d.dlt('set')})`; break;
-      case 'srise': line = `Sunrise ${clk(ea, 'rise')}`; break;
-      case 'sset': line = `Sunset ${clk(ea, 'set')}`; break;
-      default: line = `Day length ${fmtDur(ea.len)}`;
+      case 'daylight': line = (sp(ea) && sp(ea) === sp(eb)) ? `<b>${sp(ea)}</b>` : `Daylight <b>${fmtDur(ea.len)}</b> → <b>${fmtDur(eb.len)}</b> (<b>${fmtDelta((eb.len - ea.len) * 60)}</b>)`; break;
+      case 'rise': line = pair('Sunrise', 'rise', d.dlt('rise')); break;
+      case 'set': line = pair('Sunset', 'set', d.dlt('set')); break;
+      case 'srise': line = single('Sunrise', 'rise'); break;
+      case 'sset': line = single('Sunset', 'set'); break;
+      default: line = sp(ea) ? `<b>${sp(ea)}</b>` : `Day length <b>${fmtDur(ea.len)}</b>`;
     }
-    return `${head}<div class="zone">${d.zone.replace(/_/g, ' ')} \u00b7 ${nz.utc}<br>Now ${nz.text}</div><div class="lay">${line}</div>`;
+    return `${head}<div class="zone">${zline}<br>Now <b>${nz.text}</b></div><div class="lay">${line}</div>`;
   }
   const placeAt = (pt) => { const n = nearestPlace(pt, 14); return n ? { name: places.name[n.i], reg: places.reg[n.i], pop: places.pop[n.i] } : null; };
 
