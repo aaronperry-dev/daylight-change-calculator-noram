@@ -17,9 +17,13 @@ smooth in longitude, and compressible.  The browser adds the time-zone / DST off
 
 Polar day / polar night are stored as sentinels (+1e7 / -1e7).
 
+Domain: North America, lat 10N-80N, lon 165W-35W (extent [-165, -35, 10, 80]).  Sunrise/sunset vary smoothly (hundreds of km), so they are
+stored on a coarse grid (0.25 deg lat x 5 deg lon) and interpolated by the browser.  Only time-zone / DST borders
+vary at ~2.5 km, so those are rasterised separately on a ~2.5 km grid (tz.bin.gz).
+
 Output (under --out):
-    meta.json                      grid definition, years, zone list, equinox/solstice times
-    tz.bin.gz                      uint16 zone index on a 0.5 deg grid (zone names in meta.json)
+    meta.json                      grid definitions, years, zone list, equinox/solstice times
+    tz.bin.gz                      ~2.5 km IANA-zone index raster (uint8/uint16, vertical-XOR delta, gzip)
     <year>/<MMDD>.bin.gz           int32 [rise grid | set grid], lon-delta encoded, gzip
 
 Usage:
@@ -40,17 +44,19 @@ import ephem
 import numpy as np
 
 # ---------------------------------------------------------------- grid definition
-LAT_STEP = 1.0      # degrees, rows run north -> south
-LON_STEP = 2.0      # degrees, columns run west -> east starting at -180
-LATS = np.arange(90.0, -90.0 - 1e-9, -LAT_STEP)
-LONS = np.arange(-180.0, 180.0, LON_STEP)
+LAT_TOP, LAT_BOTTOM = 80.0, 10.0       # North America domain (same extent as the Lambert notebook)
+LON_W, LON_E = -165.0, -35.0
+LAT_STEP = 0.25                        # degrees, rows run north -> south
+LON_STEP = 5.0                         # degrees, columns run west -> east (field is ~linear in longitude)
+LATS = np.arange(LAT_TOP, LAT_BOTTOM - 1e-9, -LAT_STEP)
+LONS = np.arange(LON_W, LON_E + 1e-9, LON_STEP)
 NLAT, NLON = len(LATS), len(LONS)
 
 UNIT_MIN = 0.01     # stored resolution in minutes (0.6 s)
 PD, PN = 10_000_000, -10_000_000  # sentinels: sun never sets / never rises
-POLE_CLIP = 89.99     # avoid the exact pole singularity in the rise/set solver
 
-TZ_RES = 0.5        # degrees, time zone index grid
+TZ_COARSE = 0.25    # degrees; coarse pass of the time zone raster
+TZ_BLOCK = 11       # fine cells per coarse cell -> 0.25/11 deg = 2.53 km
 
 
 # ---------------------------------------------------------------- core computation
@@ -93,7 +99,7 @@ def day_grids(date):
     R = np.empty((NLAT, NLON), np.int32)
     S = np.empty((NLAT, NLON), np.int32)
     for i, lat in enumerate(LATS):
-        obs.lat = math.radians(max(-POLE_CLIP, min(POLE_CLIP, lat)))
+        obs.lat = math.radians(lat)
         for j, lon in enumerate(LONS):
             obs.lon = math.radians(lon)
             noon = jd_noon_utc - lon / 360.0
@@ -135,30 +141,52 @@ def work(args):
     return path, time.time() - t0
 
 
-# ---------------------------------------------------------------- time zone grid
+# ---------------------------------------------------------------- time zone raster (~2.5 km)
 def build_tz_grid(out):
+    """Hierarchical rasterisation: coarse 0.25 deg pass, then full ~2.5 km resolution only where zones change."""
     from timezonefinder import TimezoneFinder
 
     tf = TimezoneFinder(in_memory=True)
-    nlat, nlon = int(180 / TZ_RES), int(360 / TZ_RES)
     names, index = [], {}
-    grid = np.empty((nlat, nlon), np.uint16)
-    for i in range(nlat):
-        lat = 90 - (i + 0.5) * TZ_RES
-        for j in range(nlon):
-            lon = -180 + (j + 0.5) * TZ_RES
-            z = tf.timezone_at(lat=lat, lng=lon)
-            if z is None:  # open ocean fallback: nautical zone from longitude
-                h = int(round(lon / 15.0))
-                z = "Etc/GMT" if h == 0 else f"Etc/GMT{'-' if h > 0 else '+'}{abs(h)}"
-            k = index.get(z)
-            if k is None:
-                k = index[z] = len(names)
-                names.append(z)
-            grid[i, j] = k
+
+    def zid(lat, lon):
+        z = tf.timezone_at(lat=lat, lng=lon)
+        if z is None:  # open ocean fallback: nautical zone from longitude
+            h = int(round(lon / 15.0))
+            z = "Etc/GMT" if h == 0 else f"Etc/GMT{'-' if h > 0 else '+'}{abs(h)}"
+        k = index.get(z)
+        if k is None:
+            k = index[z] = len(names)
+            names.append(z)
+        return k
+
+    B, res = TZ_BLOCK, TZ_COARSE / TZ_BLOCK
+    nci, ncj = int(round((LAT_TOP - LAT_BOTTOM) / TZ_COARSE)), int(round((LON_E - LON_W) / TZ_COARSE))
+    coarse = np.empty((nci, ncj), np.int32)
+    for ci in range(nci):
+        lat = LAT_TOP - (ci + 0.5) * TZ_COARSE
+        for cj in range(ncj):
+            coarse[ci, cj] = zid(lat, LON_W + (cj + 0.5) * TZ_COARSE)
+    P = np.pad(coarse, 1, mode="edge")
+    bnd = np.zeros_like(coarse, dtype=bool)
+    for di in (-1, 0, 1):
+        for dj in (-1, 0, 1):
+            bnd |= P[1 + di:1 + di + nci, 1 + dj:1 + dj + ncj] != coarse
+    fine = np.repeat(np.repeat(coarse, B, axis=0), B, axis=1).astype(np.uint16)
+    print(f"tz raster {fine.shape[1]} x {fine.shape[0]}; refining {int(bnd.sum())} of {bnd.size} coarse cells", flush=True)
+    for ci, cj in zip(*np.nonzero(bnd)):
+        for a in range(B):
+            lat = LAT_TOP - (ci * B + a + 0.5) * res
+            for b in range(B):
+                fine[ci * B + a, cj * B + b] = zid(lat, LON_W + (cj * B + b + 0.5) * res)
+    dtype = "u1" if len(names) < 256 else "u2"
+    arr = fine.astype(np.uint8 if dtype == "u1" else np.uint16)
+    delta = arr.copy()
+    delta[1:] = arr[1:] ^ arr[:-1]          # vertical XOR delta: mostly zeros -> tiny after gzip
     with open(os.path.join(out, "tz.bin.gz"), "wb") as f:
-        f.write(gzip.compress(grid.astype("<u2").tobytes(), compresslevel=9, mtime=0))
-    return names, nlat, nlon
+        f.write(gzip.compress(delta.astype("<" + dtype).tobytes(), compresslevel=9, mtime=0))
+    return {"res": res, "lat0": LAT_TOP, "lon0": LON_W, "nlat": int(arr.shape[0]), "nlon": int(arr.shape[1]),
+            "dtype": dtype, "vdelta": True, "zones": names}
 
 
 # ---------------------------------------------------------------- astronomical events
@@ -185,6 +213,7 @@ def main():
     ap.add_argument("--days", nargs="*", help="optional MMDD subset (for testing)")
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 1)
     ap.add_argument("--skip-tz", action="store_true")
+    ap.add_argument("--rebuild-tz", action="store_true")
     args = ap.parse_args()
     out = os.path.abspath(args.out)
     os.makedirs(out, exist_ok=True)
@@ -207,12 +236,13 @@ def main():
 
     meta_path = os.path.join(out, "meta.json")
     meta = json.load(open(meta_path)) if os.path.exists(meta_path) else {}
-    if not args.skip_tz and not (meta.get("tz") and os.path.exists(os.path.join(out, "tz.bin.gz"))):
-        print("building time zone grid ...", flush=True)
-        names, nlat, nlon = build_tz_grid(out)
-        meta["tz"] = {"res": TZ_RES, "nlat": nlat, "nlon": nlon, "zones": names}
+    tz_ok = bool(meta.get("tz", {}).get("lat0") is not None and os.path.exists(os.path.join(out, "tz.bin.gz")))
+    if not args.skip_tz and (args.rebuild_tz or not tz_ok):
+        print("building time zone raster ...", flush=True)
+        meta["tz"] = build_tz_grid(out)
     years = sorted(set(meta.get("years", [])) | set(args.years))
     meta.update({
+        "domain": {"latN": LAT_TOP, "latS": LAT_BOTTOM, "lonW": LON_W, "lonE": LON_E},
         "grid": {"latStart": float(LATS[0]), "latStep": -LAT_STEP, "nlat": NLAT,
                  "lonStart": float(LONS[0]), "lonStep": LON_STEP, "nlon": NLON},
         "unitMin": UNIT_MIN, "PD": PD, "PN": PN,

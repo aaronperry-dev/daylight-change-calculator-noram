@@ -3,19 +3,26 @@
 Pan/zoom map of **daylight hours gained or lost between any two dates**, recreated from the static
 "Total Daylight Hours Lost" plot as a GitHub Pages dashboard.
 
-* Sunrise/sunset are computed with **PyEphem** on a global 1° (lat) × 2° (lon) grid for every day of
-  2025 and 2026, using the **U.S. Naval Observatory convention** (Sun's upper limb, 34′ refraction,
-  i.e. `observer.pressure = 0`, `observer.horizon = '-0:34'`, `use_center=False`).
+* Sunrise/sunset are computed with **PyEphem** for **North America (10°N–80°N, 165°W–35°W — the extent of the CartoPy notebook)** on a 0.25° × 5° grid for
+  every day of 2025–2027, using the **U.S. Naval Observatory convention** (Sun's upper limb, 34′ refraction,
+  i.e. `observer.pressure = 0`, `observer.horizon = '-0:34'`, `use_center=False`). These values vary smoothly over
+  hundreds of km, so the browser interpolates them continuously instead of storing a ~2.5 km grid for every day.
+* **~2.5 km time-zone raster:** the one thing that does change at kilometre scales is the time-zone / DST border, so
+  those are rasterised at 0.25°/11 ≈ 2.5 km (5720 × 3080 cells, ~90 KB gzipped) and looked up per pixel.
 * The browser draws the filled field, contour lines with labels, a legend and a viewport Max/Min box,
   and shows sunrise/sunset/daylight for both dates when you click anywhere on the map.
 * **Time zones / DST:** daylight *duration* does not depend on clocks, so that layer is unaffected.
   The *Sunrise* and *Sunset clock-time shift* layers (and the click popup) apply each location's
   IANA time zone and DST rules, so a span that crosses a DST change shows the 1-hour step
-  (e.g. 2026-10-31 → 2026-11-01 shows about −59 min over the U.S. and Canada). Untick
+  (e.g. 2026-10-31 → 2026-11-01 shows about −59 min over the U.S. and Canada, with crisp edges at the zone borders). Untick
   "Apply time zones & DST" to see the shift in mean solar time instead.
 
 Everything is static: `index.html` + `assets/` + `data/`. Leaflet is vendored in `vendor/`.
-Basemap tiles come from CARTO / Esri / OpenStreetMap at runtime.
+The map uses a **Lambert Conformal Conic** projection like the notebook (central meridian 96°W, standard
+parallels 33°/45°N, spherical), drawn in Leaflet with a custom CRS. The basemap (land, lakes, coastline, state/province
+lines, borders) is a small vector file, `data/basemap.json`, built from Natural Earth 1:50m by
+`scripts/build_basemap.py` (needs `shapely`; the generated file is already committed). Colours are 11 discrete
+cividis bins between the field's minimum and maximum, as in the notebook. No external tile servers are used.
 
 ## Deploy
 
@@ -31,33 +38,36 @@ Shareable views: the URL hash stores dates, layer, time-zone toggle, basemap and
 
 ```bash
 pip install -r requirements.txt
-python scripts/generate_data.py --years 2027 --out data      # ~10 min per year on 2 cores
+python scripts/generate_data.py --years 2028 --out data      # ~1-2 min per year
+python scripts/generate_data.py --years 2028 --out data --rebuild-tz   # only if time zone borders changed
 ```
 
 `.github/workflows/update-data.yml` does this automatically on 1 December for the next year and can be
 run manually with a list of years. Dates in a year that has no grid yet use the nearest generated year's
 solar data (differences are small, a couple of minutes at the highest latitudes).
 
+A ~2.5 km grid for the sunrise/sunset values themselves would be ~18 million cells per day (about a week of CPU time per
+year and tens of GB) without adding any detail, which is why only the time-zone raster is that fine.
+
 ### Data format
 
 | file | content |
 | --- | --- |
-| `data/meta.json` | grid definition, years, zone list, equinox/solstice times, PyEphem version |
-| `data/tz.bin.gz` | `uint16` IANA-zone index on a 0.5° grid (zones from `timezonefinder`; open ocean uses nautical zones) |
+| `data/meta.json` | domain, grid definitions, years, zone list, equinox/solstice times, PyEphem version |
+| `data/tz.bin.gz` | `uint8` IANA-zone index raster, 7040 × 3520 (~2.5 km), vertical-XOR delta, gzip (zones from `timezonefinder`, built coarse-then-refine at zone borders; open ocean uses nautical zones) |
 | `data/<year>/<MMDD>.bin.gz` | gzip of two `int32` grids (rise, set), north→south, west→east, **delta-encoded along longitude** |
 
 Rise/set are stored as minutes × 100 relative to nominal local mean solar noon
-(12:00 UTC − longitude/15 h); `±10 000 000` marks polar day / polar night. Each longitude is
-evaluated for its own local calendar date, so there is a small step at the International Date Line.
+(12:00 UTC − longitude/15 h); `±10 000 000` marks polar day / polar night.
 
 ## Validation
 
 * `scripts/crosscheck.py` compares the stored grids with an independent Meeus solar-position implementation
-  (no PyEphem): agreement within about 0.1 min (7 s) between 60°S and 60°N.
+  (no PyEphem): agreement within about 0.15 min (9 s) across the whole North America domain.
 * `scripts/validate_usno.py` compares PyEphem against the USNO Astronomical Applications API for a set of
   cities and dates (needs internet access to `aa.usno.navy.mil`; run it locally).
 
 ## Credits
 
 Data compiled and map created by Aaron Perry (aaronperry-dev.github.io). Generated using PyEphem.
-Map libraries: [Leaflet](https://leafletjs.com) (BSD-2). Basemaps © OpenStreetMap contributors © CARTO / Esri.
+Map library: [Leaflet](https://leafletjs.com) (BSD-2). Basemap: [Natural Earth](https://www.naturalearthdata.com) (public domain).

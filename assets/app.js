@@ -1,6 +1,8 @@
-/* Daylight Change Explorer
+/* Daylight Change Explorer (North America, Lambert Conformal Conic)
  * Pan/zoom map of daylight hours gained/lost between two dates, built from PyEphem grids
- * (see scripts/generate_data.py).  Time-zone / DST handling uses the browser's IANA tz database (Intl).
+ * (see scripts/generate_data.py).  Projection parameters follow the CartoPy notebook:
+ * LambertConformal(central_longitude=-96, central_latitude=37.5, standard_parallels=(33, 45)).
+ * Time-zone / DST handling uses a ~2.5 km zone raster plus the browser's IANA tz database (Intl).
  */
 (() => {
   'use strict';
@@ -9,20 +11,47 @@
   const $ = (id) => document.getElementById(id);
   const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
   const pad = (n) => String(n).padStart(2, '0');
-  const MAXLAT = 85;                       // Web-Mercator limit used for colour scaling / contours
-  const SHIFTS = [-360, 0, 360];           // draw three world copies so panning across the date line works
 
   const state = {
     a: '2025-08-20', b: '2025-09-22',      // default reproduces the original plot
-    layer: 'daylight', tz: true, base: 'light',
-    lines: true, labels: true, density: 0, opacity: 0.72,
+    layer: 'daylight', tz: true, style: 'original',
+    lines: true, labels: true, cities: false, density: 0, opacity: 1,
   };
 
-  let meta, NLAT, NLON, NC, LAT0, LATSTEP, LON0, LONSTEP, UNIT, PD, PN;
-  let tzIdx, tzNLON, tzNLAT, tzRes, zones, zoneAtGrid;
+  let meta, NLAT, NLON, NC, LAT0, LATSTEP, LON0, LONSTEP, UNIT, PD, PN, DOM;
+  let tzIdx, tzNLON, tzNLAT, tzRes, tzLat0, tzLon0, zones, zoneAtGrid;
   const dayCache = new Map();
-  let dayA, dayB, field, lineSets = [];
-  let map, fieldLayer, baseLayer, labelTiles, lineGroup, labelGroup;
+  let dayA, dayB, field, lineSets = [], basemap;
+  let map, fieldLayer, linesGroup, labelGroup, cityGroup, landGroup, lakeGroup, coastGroup, stateGroup, borderGroup;
+
+  // ------------------------------------------------------------------ Lambert conformal conic (spherical)
+  const LCC = (() => {
+    const R = 6371000, D = Math.PI / 180, P1 = 33 * D, P2 = 45 * D, P0 = 37.5 * D, L0 = -96 * D;
+    const n = Math.log(Math.cos(P1) / Math.cos(P2)) / Math.log(Math.tan(Math.PI / 4 + P2 / 2) / Math.tan(Math.PI / 4 + P1 / 2));
+    const F = Math.cos(P1) * Math.pow(Math.tan(Math.PI / 4 + P1 / 2), n) / n;
+    const rho = (phi) => R * F / Math.pow(Math.tan(Math.PI / 4 + phi / 2), n);
+    const RHO0 = rho(P0);
+    return {
+      project(ll) {
+        const phi = clamp(ll.lat, -89.5, 89.5) * D, r = rho(phi), th = n * (ll.lng * D - L0);
+        return L.point(r * Math.sin(th), RHO0 - r * Math.cos(th));
+      },
+      inverse(x, y, out) {                 // metres -> [lat, lon] (degrees), allocation-free
+        const dy = RHO0 - y, r = Math.hypot(x, dy), th = Math.atan2(x, dy);
+        out[0] = (2 * Math.atan(Math.pow(R * F / r, 1 / n)) - Math.PI / 2) / D;
+        out[1] = (L0 + th / n) / D;
+      },
+      unproject(pt) { const o = [0, 0]; this.inverse(pt.x, pt.y, o); return L.latLng(o[0], o[1]); },
+      bounds: null,
+    };
+  })();
+  const RES0 = 20000;                      // metres per pixel at zoom 0
+  const LCC_CRS = L.Util.extend({}, L.CRS, {
+    code: 'LCC:NA', projection: LCC,
+    transformation: new L.Transformation(1 / RES0, 0, -1 / RES0, 0),
+    scale: (z) => Math.pow(2, z), zoom: (s) => Math.log(s) / Math.LN2, infinite: true,
+    distance(a, b) { return this.project(a).distanceTo(this.project(b)); },
+  });
 
   // ------------------------------------------------------------------ status toast
   let statusTimer;
@@ -33,10 +62,11 @@
     if (ms) statusTimer = setTimeout(() => { el.className = ''; }, ms);
   }
 
-  // ------------------------------------------------------------------ colour maps
+  // ------------------------------------------------------------------ colour maps (11 discrete bins, like cividis.resampled(11))
   const CIVIDIS = ['#00224e', '#003170', '#2a3f6d', '#434e6c', '#575d6d', '#6a6c71', '#7d7c78', '#918b78',
                    '#a59c74', '#bcae6c', '#d2c060', '#e9d34e', '#fee838'];
   const GAIN = ['#fee838', '#c4dc5b', '#82c46c', '#3da06f', '#0b7a68', '#00504d'];
+  const NB = 11;
   const hex2rgb = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
   function rampColor(stops, t) {
     t = clamp(t, 0, 1);
@@ -44,14 +74,18 @@
     const a = hex2rgb(stops[i]), b = hex2rgb(stops[i + 1]);
     return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
   }
-  function makeLUT(fn) {                   // 256-entry RGB lookup
-    const lut = new Uint8ClampedArray(256 * 3);
-    for (let k = 0; k < 256; k++) { const c = fn(k / 255); lut[k * 3] = c[0]; lut[k * 3 + 1] = c[1]; lut[k * 3 + 2] = c[2]; }
-    return lut;
+  const CIV_BIN = Array.from({ length: NB }, (_, k) => rampColor(CIVIDIS, k / (NB - 1)));   // k=0 navy ... k=10 yellow
+  const GAIN_BIN = Array.from({ length: NB }, (_, k) => rampColor(GAIN, k / (NB - 1)));     // k=0 yellow ... k=10 deep green
+  const binOf = (t) => Math.min(NB - 1, Math.max(0, Math.floor(t * NB)));
+
+  // returns an RGB triple for value v (same normalisation as the notebook for single-sign fields)
+  function colorOf(v, f) {
+    const { mode, min, max } = f;
+    if (mode === 'seq') return CIV_BIN[binOf(clamp(v / 24, 0, 1))];
+    if (mode === 'neg') return CIV_BIN[binOf(max > min ? (v - min) / (max - min) : 1)];          // navy = most negative
+    if (mode === 'pos') return CIV_BIN[binOf(max > min ? (max - v) / (max - min) : 1)];          // navy = largest
+    return v < 0 ? CIV_BIN[binOf((v - min) / (0 - min))] : GAIN_BIN[binOf(v / max)];
   }
-  const LUT_LOSS = makeLUT((t) => rampColor(CIVIDIS, 1 - t));   // t=0 (no change) yellow -> t=1 navy
-  const LUT_GAIN = makeLUT((t) => rampColor(GAIN, t));
-  const LUT_SEQ = makeLUT((t) => rampColor(CIVIDIS, t));        // 0 h navy ... 24 h yellow
 
   // ------------------------------------------------------------------ binary data loading
   async function gunzip(buf) {
@@ -86,20 +120,17 @@
           const out = k ? S : R, off = k * n;
           for (let i = 0; i < NLAT; i++) {
             let acc = 0;
-            for (let j = 0; j < NLON; j++) { acc += D[off + i * NLON + j]; out[i * NLON + j] = acc; if (j === 0) acc = out[i * NLON]; }
+            for (let j = 0; j < NLON; j++) { acc += D[off + i * NLON + j]; out[i * NLON + j] = acc; }
           }
         }
-        // derived float grids with one wrap-around column (NC = NLON + 1)
-        const len = new Float32Array(NLAT * NC), rise = new Float32Array(NLAT * NC), set = new Float32Array(NLAT * NC);
-        for (let i = 0; i < NLAT; i++) {
-          for (let j = 0; j <= NLON; j++) {
-            const q = i * NLON + (j % NLON), o = i * NC + j, r = R[q], s = S[q];
-            if (r === PD) { len[o] = 24; rise[o] = set[o] = NaN; }
-            else if (r === PN) { len[o] = 0; rise[o] = set[o] = NaN; }
-            else { len[o] = (s - r) * UNIT / 60; rise[o] = r * UNIT; set[o] = s * UNIT; }
-          }
+        const len = new Float32Array(n), rise = new Float32Array(n), set = new Float32Array(n);
+        for (let q = 0; q < n; q++) {
+          const r = R[q], s = S[q];
+          if (r === PD) { len[q] = 24; rise[q] = set[q] = NaN; }
+          else if (r === PN) { len[q] = 0; rise[q] = set[q] = NaN; }
+          else { len[q] = (s - r) * UNIT / 60; rise[q] = r * UNIT; set[q] = s * UNIT; }
         }
-        return { R, S, len, rise, set, ref };
+        return { R, S, len, rise, set };
       })());
     }
     const day = await dayCache.get(key).catch((e) => { dayCache.delete(key); throw e; });
@@ -133,9 +164,9 @@
     }
     return out;
   }
-  const tzCell = (lat, lon) => {
-    const row = clamp(Math.floor((90 - lat) / tzRes), 0, tzNLAT - 1);
-    const col = ((Math.floor((lon + 180) / tzRes) % tzNLON) + tzNLON) % tzNLON;
+  const tzCell = (lat, lon) => {           // ~2.5 km raster; -1 outside the domain
+    const row = Math.floor((tzLat0 - lat) / tzRes), col = Math.floor((lon - tzLon0) / tzRes);
+    if (row < 0 || row >= tzNLAT || col < 0 || col >= tzNLON) return -1;
     return tzIdx[row * tzNLON + col];
   };
 
@@ -159,31 +190,24 @@
         for (let k = 0; k < zones.length; k++) tzDelta[k] = ob[k] - oa[k];
       }
     }
-    // values used for contours / stats: include the per-zone clock change
-    const cvals = new Float32Array(N);
-    for (let k = 0; k < N; k++) cvals[k] = tzDelta ? vals[k] + tzDelta[zoneAtGrid[k]] : vals[k];
-    // global range inside the Mercator band
+    const cvals = new Float32Array(N);       // contour / statistics values include the per-zone clock change
     let mn = Infinity, mx = -Infinity;
-    for (let i = 0; i < NLAT; i++) {
-      const lat = LAT0 + i * LATSTEP; if (Math.abs(lat) > MAXLAT) continue;
-      for (let j = 0; j < NC; j++) { const v = cvals[i * NC + j]; if (v === v) { if (v < mn) mn = v; if (v > mx) mx = v; } }
+    for (let k = 0; k < N; k++) {
+      const v = tzDelta ? vals[k] + tzDelta[zoneAtGrid[k]] : vals[k];
+      cvals[k] = v;
+      if (v === v) { if (v < mn) mn = v; if (v > mx) mx = v; }
     }
     if (!isFinite(mn)) { mn = 0; mx = 0; }
-    field = { kind, unit, vals, cvals, tzDelta, min: mn, max: mx };
+    const mode = kind === 'length' ? 'seq' : (mx <= 1e-9 ? 'neg' : (mn >= -1e-9 ? 'pos' : 'mixed'));
+    field = { kind, unit, vals, cvals, tzDelta, min: mn, max: mx, mode };
   }
 
-  function colorIndex(v, f) {              // returns [lut, index]
-    if (f.kind === 'length') return [LUT_SEQ, Math.round(clamp(v / 24, 0, 1) * 255)];
-    if (v < 0) return [LUT_LOSS, Math.round(clamp(v / (f.min || -1), 0, 1) * 255)];
-    return [LUT_GAIN, Math.round(clamp(v / (f.max || 1), 0, 1) * 255)];
-  }
-
-  // bilinear sample of a field on the (lat, lon) grid, masked average where NaN
+  // bilinear sample on the (lat, lon) grid, masked average where NaN; NaN outside the domain
   function sampleGrid(arr, lat, lon) {
-    const fi = clamp((lat - LAT0) / LATSTEP, 0, NLAT - 1.000001);
+    const fi = (lat - LAT0) / LATSTEP, fj = (lon - LON0) / LONSTEP;
+    if (!(fi >= 0 && fi <= NLAT - 1 && fj >= 0 && fj <= NC - 1)) return NaN;
     const i0 = Math.min(NLAT - 2, fi | 0), ti = fi - i0;
-    const fj = clamp((lon - LON0) / LONSTEP, 0, NC - 1.000001);
-    const j0 = fj | 0, tj = fj - j0;
+    const j0 = Math.min(NC - 2, fj | 0), tj = fj - j0;
     const o = i0 * NC + j0;
     const a = arr[o], b = arr[o + 1], c = arr[o + NC], d = arr[o + NC + 1];
     const wa = (1 - ti) * (1 - tj), wb = (1 - ti) * tj, wc = ti * (1 - tj), wd = ti * tj;
@@ -192,28 +216,29 @@
     if (c === c) { s += c * wc; w += wc; } if (d === d) { s += d * wd; w += wd; }
     return w >= 0.5 ? s / w : NaN;
   }
+  function valueAt(lat, lon) {             // field value incl. time-zone clock change; NaN if unavailable
+    let v = sampleGrid(field.vals, lat, lon);
+    if (v === v && field.tzDelta) { const z = tzCell(lat, lon); if (z < 0) return NaN; v += field.tzDelta[z]; }
+    return v;
+  }
   const wrapLon = (lon) => ((((lon + 180) % 360) + 360) % 360) - 180;
 
-  // ------------------------------------------------------------------ raster layer
+  // ------------------------------------------------------------------ raster layer (per-pixel inverse Lambert)
   const FieldLayer = L.GridLayer.extend({
     createTile(coords) {                    // single-argument => Leaflet treats the tile as synchronous
       const RES = 128, tile = document.createElement('canvas');
       tile.width = tile.height = RES;
       const f = field; if (!f) return tile;
       const ctx = tile.getContext('2d'), img = ctx.createImageData(RES, RES), data = img.data;
-      const z = coords.z, n = Math.pow(2, z) * 256, step = 256 / RES;
-      const lons = new Float64Array(RES);
-      for (let px = 0; px < RES; px++) lons[px] = wrapLon(((coords.x * 256 + (px + 0.5) * step) / n) * 360 - 180);
+      const mpp = RES0 / Math.pow(2, coords.z), step = 256 / RES, ll = [0, 0];
       for (let py = 0; py < RES; py++) {
-        const yy = Math.PI * (1 - 2 * ((coords.y * 256 + (py + 0.5) * step) / n));
-        const lat = Math.atan(Math.sinh(yy)) * 180 / Math.PI;
+        const y = -(coords.y * 256 + (py + 0.5) * step) * mpp;
         for (let px = 0; px < RES; px++) {
-          const lon = lons[px];
-          let v = sampleGrid(f.vals, lat, lon);
+          LCC.inverse((coords.x * 256 + (px + 0.5) * step) * mpp, y, ll);
+          const v = valueAt(ll[0], wrapLon(ll[1]));
           if (v !== v) continue;
-          if (f.tzDelta) v += f.tzDelta[tzCell(lat, lon)];
-          const [lut, ci] = colorIndex(v, f), o = (py * RES + px) * 4;
-          data[o] = lut[ci * 3]; data[o + 1] = lut[ci * 3 + 1]; data[o + 2] = lut[ci * 3 + 2]; data[o + 3] = 255;
+          const c = colorOf(v, f), o = (py * RES + px) * 4;
+          data[o] = c[0]; data[o + 1] = c[1]; data[o + 2] = c[2]; data[o + 3] = 255;
         }
       }
       ctx.putImageData(img, 0, 0);
@@ -250,10 +275,8 @@
           case 6: case 9: seg(top, bottom); break;
           case 7: case 8: seg(top, left); break;
           case 5: case 10: {
-            const centre = (tl + tr + br + bl) / 4 >= thr;
-            const inTRBL = idx === 5;                       // 5: TR+BL inside, 10: TL+BR inside
-            if (centre === inTRBL) { seg(top, left); seg(bottom, right); }
-            else { seg(top, right); seg(left, bottom); }
+            const centre = (tl + tr + br + bl) / 4 >= thr, inTRBL = idx === 5;
+            if (centre === inTRBL) { seg(top, left); seg(bottom, right); } else { seg(top, right); seg(left, bottom); }
             break;
           }
         }
@@ -274,15 +297,14 @@
       if (line.length > 2 && adj.get(line[line.length - 1]).includes(line[0])) line.push(line[0]);
       chains.push(line);
     }
-    // -> [lat, lon] arrays, split where outside the Mercator band
-    const out = [];
-    for (const c of chains) {
-      let cur = [];
-      for (const id of c) {
-        const [r, q] = pos.get(id), lat = LAT0 + r * LATSTEP, lon = LON0 + q * LONSTEP;
-        if (Math.abs(lat) > MAXLAT) { if (cur.length > 1) out.push(cur); cur = []; } else cur.push([lat, lon]);
-      }
-      if (cur.length > 1) out.push(cur);
+    return chains.map((c) => densify(c.map((id) => { const [r, q] = pos.get(id); return [LAT0 + r * LATSTEP, LON0 + q * LONSTEP]; })));
+  }
+  function densify(c, maxStep = 0.4) {     // keep long lat/lon segments on the curved Lambert grid
+    const out = [c[0]];
+    for (let k = 1; k < c.length; k++) {
+      const [a0, b0] = c[k - 1], [a1, b1] = c[k], n = Math.ceil(Math.max(Math.abs(a1 - a0), Math.abs(b1 - b0)) / maxStep);
+      for (let s = 1; s < n; s++) out.push([a0 + (a1 - a0) * s / n, b0 + (b1 - b0) * s / n]);
+      out.push(c[k]);
     }
     return out;
   }
@@ -297,7 +319,6 @@
     for (let m = Math.ceil(lo / step - 1e-9); m * step <= hi + 1e-9; m++) out.push(Math.round(m * step * 1e6) / 1e6);
     return out;
   }
-
   function fmtLevel(v) {
     const t = Number(v.toFixed(2));
     const s = (f) => (f > 0 && field.kind !== 'length' ? '+' : '') + f;
@@ -318,7 +339,7 @@
   }
 
   function drawContours() {
-    lineGroup.clearLayers(); labelGroup.clearLayers(); lineSets = [];
+    linesGroup.clearLayers(); labelGroup.clearLayers(); lineSets = [];
     if (!state.lines) return;
     const sets = contourFieldSets();
     for (const lv of contourLevels()) {
@@ -326,10 +347,7 @@
       for (const set of sets) for (const c of contourChains(set, NLAT, NC, lv)) chains.push(c);
       if (!chains.length) continue;
       lineSets.push({ lv, chains });
-      for (const sh of SHIFTS) {
-        L.polyline(chains.map((c) => c.map(([la, lo]) => [la, lo + sh])),
-          { color: '#000', weight: lv === 0 ? 2 : 1.2, opacity: 0.85, interactive: false, smoothFactor: 0.6, pane: 'linesPane' }).addTo(lineGroup);
-      }
+      L.polyline(chains, { color: '#000', weight: lv === 0 ? 2 : 1.2, opacity: 0.9, interactive: false, smoothFactor: 0.6, pane: 'linesPane' }).addTo(linesGroup);
     }
     placeLabels();
   }
@@ -337,28 +355,27 @@
   function placeLabels() {
     labelGroup.clearLayers();
     if (!state.lines || !state.labels || !lineSets.length) return;
-    const size = map.getSize(), cx = size.x / 2, cy = size.y / 2, bnd = map.getBounds().pad(-0.04);
+    const size = map.getSize(), cx = size.x / 2, cy = size.y / 2;
+    const panelOpen = !$('panel').classList.contains('hidden');
+    const x0 = (panelOpen ? $('panel').offsetWidth + 30 : 40), x1 = size.x - 60, y0 = 80, y1 = size.y - 120;
     const placed = [];
     for (const { lv, chains } of lineSets) {
       const text = fmtLevel(lv), w = text.length * 7 + 14, h = 20, cand = [];
-      for (const sh of SHIFTS) {
-        for (const c of chains) {
-          for (let k = 0; k < c.length; k++) {
-            const lat = c[k][0], lon = c[k][1] + sh;
-            if (lat < bnd.getSouth() || lat > bnd.getNorth() || lon < bnd.getWest() || lon > bnd.getEast()) continue;
-            const p = map.latLngToContainerPoint([lat, lon]);
-            cand.push({ x: p.x, y: p.y, c, k, sh, d: (p.x - cx) * (p.x - cx) + (p.y - cy) * (p.y - cy) });
-          }
+      for (const c of chains) {
+        for (let k = 0; k < c.length; k++) {
+          const p = map.latLngToContainerPoint(c[k]);
+          if (p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1) continue;
+          cand.push({ x: p.x, y: p.y, c, k, d: (p.x - cx) * (p.x - cx) + (p.y - cy) * (p.y - cy) });
         }
       }
       cand.sort((p, q) => p.d - q.d);
-      for (const cd of cand.slice(0, 600)) {
+      for (const cd of cand.slice(0, 800)) {
         if (placed.some((b) => Math.abs(b.x - cd.x) < (b.w + w) / 2 && Math.abs(b.y - cd.y) < (b.h + h) / 2)) continue;
-        const a = cd.c[Math.max(0, cd.k - 2)], b = cd.c[Math.min(cd.c.length - 1, cd.k + 2)];
-        const pa = map.latLngToContainerPoint([a[0], a[1] + cd.sh]), pb = map.latLngToContainerPoint([b[0], b[1] + cd.sh]);
+        const a = cd.c[Math.max(0, cd.k - 3)], b = cd.c[Math.min(cd.c.length - 1, cd.k + 3)];
+        const pa = map.latLngToContainerPoint(a), pb = map.latLngToContainerPoint(b);
         let ang = Math.atan2(pb.y - pa.y, pb.x - pa.x) * 180 / Math.PI;
         if (ang > 90) ang -= 180; if (ang < -90) ang += 180;
-        L.marker([cd.c[cd.k][0], cd.c[cd.k][1] + cd.sh], {
+        L.marker(cd.c[cd.k], {
           interactive: false, keyboard: false, pane: 'labelsPane',
           icon: L.divIcon({ className: 'clabel', iconSize: [0, 0],
             html: `<span style="transform:translate(-50%,-50%) rotate(${ang.toFixed(1)}deg)">${text}</span>` }),
@@ -369,28 +386,42 @@
     }
   }
 
+  // ------------------------------------------------------------------ cities (list from the notebook)
+  const CITIES = {
+    'Boston, MA': [42.3601, -71.0589], 'Marquette, MI': [46.5537, -87.3885], 'Dallas, TX': [32.7767, -96.7970],
+    'Denver, CO': [39.7424, -104.9914], 'Seattle, WA': [47.6062, -122.3321], 'Miami, FL': [25.7599, -80.1926],
+    'San Diego, CA': [32.7166, -117.1614], 'Raleigh, NC': [35.7802, -78.6374], 'Springfield, IL': [39.7824, -89.6564],
+    'Minot, ND': [48.2384, -101.2911], 'Boise, ID': [43.6197, -116.2032], 'Caribou, ME': [46.8641, -67.9979],
+  };
+  function drawCities() {
+    cityGroup.clearLayers();
+    if (!state.cities || !field) return;
+    for (const [name, [lat, lon]] of Object.entries(CITIES)) {
+      const v = valueAt(lat, lon);
+      if (v !== v) continue;
+      const txt = field.unit === 'h' ? `${v.toFixed(1)} hours` : `${Math.round(v)} min`;
+      L.circleMarker([lat, lon], { radius: 4, color: '#fff', weight: 2, fillColor: '#000', fillOpacity: 1, interactive: false, pane: 'citiesPane' }).addTo(cityGroup);
+      L.marker([lat, lon], { interactive: false, keyboard: false, pane: 'citiesPane',
+        icon: L.divIcon({ className: 'city', iconSize: [0, 0], html: `<span>${name}<br>${txt}</span>` }) }).addTo(cityGroup);
+    }
+  }
+
   // ------------------------------------------------------------------ legend, stats, title
   function viewStats() {
-    const f = field, b = map.getBounds();
-    const south = Math.max(-90, b.getSouth()), north = Math.min(90, b.getNorth());
+    const f = field, sz = map.getSize();
     let mn = Infinity, mx = -Infinity;
     const take = (v) => { if (v === v) { if (v < mn) mn = v; if (v > mx) mx = v; } };
-    const full = b.getEast() - b.getWest() >= 360;
-    const i0 = clamp(Math.floor((north - LAT0) / LATSTEP), 0, NLAT - 1), i1 = clamp(Math.ceil((south - LAT0) / LATSTEP), 0, NLAT - 1);
-    const c0 = Math.floor((b.getWest() + 180) / LONSTEP), c1 = Math.ceil((b.getEast() + 180) / LONSTEP);
-    for (let i = Math.min(i0, i1); i <= Math.max(i0, i1); i++) {
-      if (full) { for (let j = 0; j < NLON; j++) take(f.cvals[i * NC + j]); }
-      else for (let j = c0; j <= c1; j++) take(f.cvals[i * NC + (((j % NLON) + NLON) % NLON)]);
+    for (let i = 0; i < NLAT; i++) {                        // grid nodes that are inside the view
+      const lat = LAT0 + i * LATSTEP;
+      for (let j = 0; j < NC; j++) {
+        const p = map.latLngToContainerPoint([lat, LON0 + j * LONSTEP]);
+        if (p.x >= 0 && p.x <= sz.x && p.y >= 0 && p.y <= sz.y) take(f.cvals[i * NC + j]);
+      }
     }
-    // also sample the view centre and corners so very deep zooms still report something
-    const sampleAt = (lat, lon) => {
-      lon = wrapLon(lon); let v = sampleGrid(f.vals, lat, lon);
-      if (v === v && f.tzDelta) v += f.tzDelta[tzCell(lat, lon)];
-      take(v);
-    };
-    const ctr = b.getCenter();
-    [[ctr.lat, ctr.lng], [south, b.getWest()], [south, b.getEast()], [north, b.getWest()], [north, b.getEast()]]
-      .forEach(([la, lo]) => sampleAt(clamp(la, -89.9, 89.9), lo));
+    for (let iy = 0; iy < 36; iy++) for (let ix = 0; ix < 56; ix++) {   // plus a pixel sample for deep zooms
+      const ll = map.containerPointToLatLng([(ix + 0.5) / 56 * sz.x, (iy + 0.5) / 36 * sz.y]);
+      take(valueAt(ll.lat, ll.lng));
+    }
     return { mn, mx };
   }
 
@@ -421,45 +452,43 @@
       const word = mx <= 1e-6 ? 'Lost' : mn >= -1e-6 ? 'Gained' : 'Gained / Lost';
       t1 = `Total Daylight Hours ${word} between`;
     } else if (state.layer === 'length') t1 = 'Hours of Daylight on';
-    else {
-      const w = state.layer === 'rise' ? 'Sunrise' : 'Sunset';
-      t1 = `${w} Clock-Time Shift between`;
-    }
+    else t1 = `${state.layer === 'rise' ? 'Sunrise' : 'Sunset'} Clock-Time Shift between`;
     let t2 = state.layer === 'length' ? B : `${A} and ${B}`;
     if (state.layer === 'rise' || state.layer === 'set') t2 += state.tz ? ' (local time zones & DST)' : ' (no time-zone / DST adjustment)';
     $('title1').textContent = t1; $('title2').textContent = t2;
   }
 
   function updateLegend() {
-    const f = field, N = 48, stops = [];
-    const lo = f.kind === 'length' ? 0 : f.min, hi = f.kind === 'length' ? 24 : f.max;
-    for (let k = 0; k <= N; k++) {
-      const v = lo + (hi - lo) * k / N, [lut, ci] = colorIndex(v, f);
-      stops.push(`rgb(${lut[ci * 3] | 0},${lut[ci * 3 + 1] | 0},${lut[ci * 3 + 2] | 0}) ${(k / N * 100).toFixed(1)}%`);
+    const f = field, segs = [];
+    const lo = f.mode === 'seq' ? 0 : f.min, hi = f.mode === 'seq' ? 24 : f.max;
+    const N = 11 * 4;
+    for (let k = 0; k < N; k++) {                           // discrete bins: sample the middle of each quarter-bin
+      const v = lo + (hi - lo) * (k + 0.5) / N, c = colorOf(v, f), a = (k / N * 100).toFixed(2), b = ((k + 1) / N * 100).toFixed(2);
+      segs.push(`rgb(${c[0] | 0},${c[1] | 0},${c[2] | 0}) ${a}% ${b}%`);
     }
-    $('bar').style.background = `linear-gradient(to right, ${stops.join(',')})`;
+    $('bar').style.background = `linear-gradient(to right, ${segs.join(',')})`;
     const fmt = (v) => (f.unit === 'h' ? `${Number(v.toFixed(1))} h` : `${Math.round(v)} min`);
     const ticks = [lo, hi]; if (lo < 0 && hi > 0) ticks.splice(1, 0, 0);
     $('ticks').innerHTML = ticks.map((v) => `<span style="left:${hi > lo ? ((v - lo) / (hi - lo) * 100) : 0}%">${fmt(v)}</span>`).join('');
     const warm = $('legWarm'), dark = $('legDark');
     if (f.kind === 'daylight') {
       warm.textContent = 'Warmer colors denote least daylight change';
-      dark.textContent = (lo < 0 && hi > 0) ? 'Navy = most daylight lost · Green = most daylight gained' : 'Darker colors denote greatest daylight change';
+      dark.textContent = f.mode === 'mixed' ? 'Navy = most daylight lost · Green = most daylight gained' : 'Darker colors denote greatest daylight change';
     } else if (f.kind === 'length') { warm.textContent = 'Warmer colors denote longer days'; dark.textContent = 'Darker colors denote shorter days'; }
     else {
       warm.textContent = 'Warmer colors denote least clock-time change';
-      dark.textContent = (lo < 0 && hi > 0) ? 'Navy = earlier · Green = later' : (hi > 0 ? 'Green = later' : 'Navy = earlier');
+      dark.textContent = f.mode === 'mixed' ? 'Navy = earlier · Green = later' : 'Darker colors denote greatest clock-time change';
     }
   }
 
   // ------------------------------------------------------------------ popup
   function nominalNoonMs(dateStr, lon) { const [y, m, d] = dateStr.split('-').map(Number); return Date.UTC(y, m - 1, d, 12) - lon * 4 * 60000; }
   function sampleRaw(arr, lat, lon) {      // bilinear on int32 offsets, nearest if a sentinel is involved
-    const fi = clamp((lat - LAT0) / LATSTEP, 0, NLAT - 1.000001), i0 = Math.min(NLAT - 2, fi | 0), ti = fi - i0;
-    let fj = (lon - LON0) / LONSTEP; const j0 = Math.floor(fj) % NLON, tj = fj - Math.floor(fj), j1 = (j0 + 1) % NLON;
+    const fi = clamp((lat - LAT0) / LATSTEP, 0, NLAT - 1), i0 = Math.min(NLAT - 2, fi | 0), ti = fi - i0;
+    const fj = clamp((lon - LON0) / LONSTEP, 0, NLON - 1), j0 = Math.min(NLON - 2, fj | 0), tj = fj - j0;
     const g = (i, j) => arr[i * NLON + j];
-    const a = g(i0, j0), b = g(i0, j1), c = g(i0 + 1, j0), d = g(i0 + 1, j1);
-    if ([a, b, c, d].some((x) => x === PD || x === PN)) return g(Math.round(fi), tj < 0.5 ? j0 : j1);
+    const a = g(i0, j0), b = g(i0, j0 + 1), c = g(i0 + 1, j0), d = g(i0 + 1, j0 + 1);
+    if ([a, b, c, d].some((x) => x === PD || x === PN)) return g(Math.round(fi), Math.round(fj));
     return (a * (1 - tj) + b * tj) * (1 - ti) + (c * (1 - tj) + d * tj) * ti;
   }
   function dayEvents(day, dateStr, lat, lon) {
@@ -477,8 +506,12 @@
 
   function showPopup(e) {
     if (!dayA || !dayB) return;
-    const lat = clamp(e.latlng.lat, -89.9, 89.9), lon = wrapLon(e.latlng.lng);
-    const zone = zones[tzCell(lat, lon)];
+    const lat = e.latlng.lat, lon = wrapLon(e.latlng.lng), zi = tzCell(lat, lon);
+    if (zi < 0 || lat > DOM.latN || lat < DOM.latS) {
+      L.popup().setLatLng(e.latlng).setContent(`Outside the gridded domain (${DOM.latS}°N–${DOM.latN}°N, ${-DOM.lonW}°W–${-DOM.lonE}°W).`).openOn(map);
+      return;
+    }
+    const zone = zones[zi];
     const ea = dayEvents(dayA, state.a, lat, lon), eb = dayEvents(dayB, state.b, lat, lon);
     const hemi = `${Math.abs(lat).toFixed(2)}°${lat >= 0 ? 'N' : 'S'}, ${Math.abs(lon).toFixed(2)}°${lon >= 0 ? 'E' : 'W'}`;
     const cell = (ev, k) => (ev.kind === 'N' ? fmtClock(ev[k], zone) : ev.kind === 'PD' ? 'Sun up all day' : 'Sun down all day');
@@ -506,7 +539,7 @@
       const [a, b] = await Promise.all([loadDay(state.a), loadDay(state.b)]);
       if (my !== refreshToken) return;
       dayA = a; dayB = b;
-      buildField(); updateLegend(); fieldLayer.redraw(); drawContours(); updateStatsAndTitle();
+      buildField(); updateLegend(); fieldLayer.redraw(); drawContours(); drawCities(); updateStatsAndTitle();
       const ap = [a, b].find((d) => d.ref.approx);
       if (ap) toast(`Solar data for ${ap.ref.y} has not been generated; using ${ap.ref.dy} (differences are small).`, false, 6000);
       else $('status').className = '';
@@ -524,20 +557,41 @@
       : 'Daylight duration is a property of the Sun, so it is unaffected by time zones or DST. The toggle applies to the sunrise / sunset layers; map clicks always show local clock times.';
   }
 
-  const baseDefs = {
-    light: { tiles: 'https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png', labels: 'https://{s}.basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}{r}.png',
-             attr: '&copy; OpenStreetMap contributors &copy; CARTO' },
-    dark: { tiles: 'https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}{r}.png', labels: 'https://{s}.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}{r}.png',
-            attr: '&copy; OpenStreetMap contributors &copy; CARTO' },
-    imagery: { tiles: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', labels: 'https://{s}.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}{r}.png',
-               attr: 'Imagery &copy; Esri, Maxar, Earthstar Geographics &middot; labels &copy; OpenStreetMap contributors &copy; CARTO' },
-    osm: { tiles: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', labels: null, attr: '&copy; OpenStreetMap contributors' },
+  // ------------------------------------------------------------------ basemap (vector, Natural Earth 1:50m)
+  const STYLES = {
+    original: { ocean: '#add8e6', land: '#98fb98', lake: '#add8e6', coast: '#000', state: '#000', border: '#000', coastW: 0.7, stateW: 0.45, borderW: 0.9, lineOp: 0.85 },
+    light: { ocean: '#dfe6ee', land: '#f6f7f9', lake: '#dfe6ee', coast: '#59677a', state: '#7a8797', border: '#59677a', coastW: 0.7, stateW: 0.45, borderW: 0.9, lineOp: 0.8 },
+    dark: { ocean: '#0f1724', land: '#1c2636', lake: '#0f1724', coast: '#9fb0c6', state: '#74869e', border: '#9fb0c6', coastW: 0.7, stateW: 0.45, borderW: 0.9, lineOp: 0.8 },
   };
-  function setBase(name) {
-    const d = baseDefs[name] || baseDefs.light;
-    if (baseLayer) map.removeLayer(baseLayer); if (labelTiles) map.removeLayer(labelTiles);
-    baseLayer = L.tileLayer(d.tiles, { attribution: d.attr, subdomains: 'abcd', maxZoom: 12, pane: 'tilePane' }).addTo(map);
-    labelTiles = d.labels ? L.tileLayer(d.labels, { subdomains: 'abcd', maxZoom: 12, pane: 'tilesLabelPane' }).addTo(map) : null;
+  const toLL = (ring) => ring.map(([x, y]) => [y, x]);
+  function buildBasemap() {
+    landGroup = L.featureGroup().addTo(map); lakeGroup = L.featureGroup().addTo(map);
+    coastGroup = L.featureGroup().addTo(map); stateGroup = L.featureGroup().addTo(map); borderGroup = L.featureGroup().addTo(map);
+    const poly = (g, pane) => (p) => L.polygon(p.map(toLL), { pane, stroke: false, fillOpacity: 1, interactive: false }).addTo(g);
+    basemap.land.forEach(poly(landGroup, 'landPane'));
+    basemap.lakes.forEach(poly(lakeGroup, 'landPane'));
+    const line = (g) => (l) => L.polyline(toLL(l), { pane: 'baseLinesPane', interactive: false, smoothFactor: 0.5, fill: false }).addTo(g);
+    basemap.coast.forEach(line(coastGroup)); basemap.states.forEach(line(stateGroup)); basemap.borders.forEach(line(borderGroup));
+    applyStyle();
+  }
+  function applyStyle() {
+    const s = STYLES[state.style] || STYLES.original;
+    $('map').style.background = s.ocean;
+    landGroup.setStyle({ fillColor: s.land }); lakeGroup.setStyle({ fillColor: s.lake });
+    coastGroup.setStyle({ color: s.coast, weight: s.coastW, opacity: s.lineOp });
+    stateGroup.setStyle({ color: s.state, weight: s.stateW, opacity: s.lineOp });
+    borderGroup.setStyle({ color: s.border, weight: s.borderW, opacity: s.lineOp });
+  }
+
+  function fitDomain(animate = false) {      // zoom/centre on the projected extent of the data domain
+    const pts = [];
+    for (let la = DOM.latS; la <= DOM.latN; la += 2) { pts.push([la, DOM.lonW], [la, DOM.lonE]); }
+    for (let lo = DOM.lonW; lo <= DOM.lonE; lo += 2) { pts.push([DOM.latS, lo], [DOM.latN, lo]); }
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const [la, lo] of pts) { const p = LCC.project({ lat: la, lng: lo }); x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y); }
+    const sz = map.getSize(), w = (x1 - x0) / RES0, h = (y1 - y0) / RES0;
+    const z = Math.floor(Math.log2(Math.min(sz.x * 0.97 / w, sz.y * 0.93 / h)) * 4) / 4;
+    map.setView(LCC.unproject(L.point((x0 + x1) / 2, (y0 + y1) / 2)), z, { animate });
   }
 
   // ------------------------------------------------------------------ URL hash
@@ -546,7 +600,7 @@
     clearTimeout(hashTimer);
     hashTimer = setTimeout(() => {
       const c = map.getCenter();
-      const h = `a=${state.a}&b=${state.b}&l=${state.layer}&tz=${state.tz ? 1 : 0}&bm=${state.base}&v=${c.lat.toFixed(2)},${c.lng.toFixed(2)},${map.getZoom()}`;
+      const h = `a=${state.a}&b=${state.b}&l=${state.layer}&tz=${state.tz ? 1 : 0}&st=${state.style}&v=${c.lat.toFixed(2)},${c.lng.toFixed(2)},${map.getZoom()}`;
       history.replaceState(null, '', '#' + h);
     }, 300);
   }
@@ -556,7 +610,7 @@
     if (/^\d{4}-\d{2}-\d{2}$/.test(p.get('b') || '')) state.b = p.get('b');
     if (['daylight', 'length', 'rise', 'set'].includes(p.get('l'))) state.layer = p.get('l');
     if (p.get('tz') !== null) state.tz = p.get('tz') !== '0';
-    if (baseDefs[p.get('bm')]) state.base = p.get('bm');
+    if (STYLES[p.get('st')]) state.style = p.get('st');
     if (p.get('v')) { const v = p.get('v').split(',').map(Number); if (v.length === 3 && v.every(isFinite)) view = v; }
     return view;
   }
@@ -588,29 +642,38 @@
     toast('Loading grids…', false, 0);
     meta = await (await fetch('data/meta.json')).json();
     const g = meta.grid;
-    NLAT = g.nlat; NLON = g.nlon; NC = NLON + 1; LAT0 = g.latStart; LATSTEP = g.latStep; LON0 = g.lonStart; LONSTEP = g.lonStep;
-    UNIT = meta.unitMin; PD = meta.PD; PN = meta.PN;
-    zones = meta.tz.zones; tzRes = meta.tz.res; tzNLON = meta.tz.nlon; tzNLAT = meta.tz.nlat;
-    tzIdx = new Uint16Array(await fetchGz('data/tz.bin.gz'));
+    NLAT = g.nlat; NLON = g.nlon; NC = NLON; LAT0 = g.latStart; LATSTEP = g.latStep; LON0 = g.lonStart; LONSTEP = g.lonStep;
+    UNIT = meta.unitMin; PD = meta.PD; PN = meta.PN; DOM = meta.domain;
+    const T = meta.tz;
+    zones = T.zones; tzRes = T.res; tzNLON = T.nlon; tzNLAT = T.nlat; tzLat0 = T.lat0; tzLon0 = T.lon0;
+    {
+      const raw = await fetchGz('data/tz.bin.gz');
+      tzIdx = T.dtype === 'u1' ? new Uint8Array(raw) : new Uint16Array(raw);
+      if (T.vdelta) for (let i = 1; i < tzNLAT; i++) { const o = i * tzNLON, q = o - tzNLON; for (let j = 0; j < tzNLON; j++) tzIdx[o + j] ^= tzIdx[q + j]; }
+    }
     zoneAtGrid = new Uint16Array(NLAT * NC);
-    for (let i = 0; i < NLAT; i++) for (let j = 0; j < NC; j++) zoneAtGrid[i * NC + j] = tzCell(clamp(LAT0 + i * LATSTEP, -89.99, 89.99), clamp(LON0 + j * LONSTEP, -179.99, 179.99));
+    for (let i = 0; i < NLAT; i++) for (let j = 0; j < NC; j++) {
+      const z = tzCell(clamp(LAT0 + i * LATSTEP, DOM.latS + 1e-6, DOM.latN - 1e-6), clamp(LON0 + j * LONSTEP, DOM.lonW + 1e-6, DOM.lonE - 1e-6));
+      zoneAtGrid[i * NC + j] = z < 0 ? 0 : z;
+    }
+    basemap = await (await fetch('data/basemap.json')).json();
 
     const view = readHash();
-    map = L.map('map', { center: view ? [view[0], view[1]] : [52, -98], zoom: view ? view[2] : (window.innerWidth < 760 ? 2 : 3), minZoom: 2, maxZoom: 10, zoomSnap: 0.5,
-                         zoomControl: false, preferCanvas: true, worldCopyJump: false });
-    if (!view) map.fitBounds([[12, -150], [78, -55]], { animate: false });
+    map = L.map('map', { crs: LCC_CRS, center: [40, -96], zoom: 1, minZoom: 0, maxZoom: 7, zoomSnap: 0.25, zoomDelta: 0.5, wheelPxPerZoomLevel: 90,
+                         zoomControl: false, preferCanvas: true, attributionControl: true });
+    map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
+    map.attributionControl.addAttribution('Basemap: Natural Earth');
     L.control.zoom({ position: 'topright' }).addTo(map);
     L.control.scale({ position: 'topright', imperial: true }).addTo(map);
-    map.createPane('fieldPane').style.zIndex = 250;
-    map.createPane('tilesLabelPane').style.zIndex = 300; map.getPane('tilesLabelPane').style.pointerEvents = 'none';
-    map.createPane('linesPane').style.zIndex = 420; map.getPane('linesPane').style.pointerEvents = 'none';
-    map.createPane('labelsPane').style.zIndex = 450; map.getPane('labelsPane').style.pointerEvents = 'none';
-    fieldLayer = new FieldLayer({ pane: 'fieldPane', opacity: state.opacity, tileSize: 256, keepBuffer: 2, updateWhenZooming: false }).addTo(map);
-    lineGroup = L.layerGroup().addTo(map); labelGroup = L.layerGroup().addTo(map);
-    setBase(state.base);
+    const pane = (name, z, ptr = false) => { const p = map.createPane(name); p.style.zIndex = z; if (!ptr) p.style.pointerEvents = 'none'; };
+    pane('landPane', 200); pane('fieldPane', 250); pane('baseLinesPane', 300); pane('linesPane', 420); pane('labelsPane', 450); pane('citiesPane', 460);
+    buildBasemap();
+    fieldLayer = new FieldLayer({ pane: 'fieldPane', opacity: state.opacity, tileSize: 256, keepBuffer: 2, updateWhenZooming: false, minZoom: 0, maxZoom: 7 }).addTo(map);
+    linesGroup = L.layerGroup().addTo(map); labelGroup = L.layerGroup().addTo(map); cityGroup = L.layerGroup().addTo(map);
+    if (view) map.setView([view[0], view[1]], view[2], { animate: false }); else fitDomain(false);
 
     // controls
-    $('base').value = state.base; $('useTz').checked = state.tz; $('opacity').value = state.opacity;
+    $('style').value = state.style; $('useTz').checked = state.tz; $('opacity').value = state.opacity;
     document.querySelectorAll('input[name=layer]').forEach((r) => { r.checked = r.value === state.layer; r.onchange = () => { state.layer = r.value; refresh(); }; });
     let dt; const debounced = () => { clearTimeout(dt); dt = setTimeout(refresh, 150); };
     $('dateA').onchange = () => { if ($('dateA').value) { state.a = $('dateA').value; debounced(); } };
@@ -619,17 +682,22 @@
     $('useTz').onchange = () => { state.tz = $('useTz').checked; refresh(); };
     $('showLines').onchange = () => { state.lines = $('showLines').checked; drawContours(); };
     $('showLabels').onchange = () => { state.labels = $('showLabels').checked; placeLabels(); };
+    $('showCities').onchange = () => { state.cities = $('showCities').checked; drawCities(); };
     $('density').onchange = () => { state.density = +$('density').value; drawContours(); };
     $('opacity').oninput = () => { state.opacity = +$('opacity').value; fieldLayer.setOpacity(state.opacity); };
-    $('base').onchange = () => { state.base = $('base').value; setBase(state.base); writeHash(); };
-    $('panel-toggle').onclick = () => { const h = $('panel').classList.toggle('hidden'); $('panel-toggle').setAttribute('aria-expanded', String(!h)); };
+    $('style').onchange = () => { state.style = $('style').value; applyStyle(); writeHash(); };
+    $('reset').onclick = () => fitDomain(true);
+    $('panel-toggle').onclick = () => { const h = $('panel').classList.toggle('hidden'); $('panel-toggle').setAttribute('aria-expanded', String(!h)); placeLabels(); };
     if (window.innerWidth < 760) $('panel').classList.add('hidden');
 
     $('about').innerHTML = `Sunrise and sunset are computed with <a href="https://rhodesmill.org/pyephem/" target="_blank" rel="noopener">PyEphem</a>
-      ${meta.pyephem} for every ${Math.abs(LATSTEP)}° × ${LONSTEP}° grid cell and day of ${meta.years.join(' &amp; ')},
-      using the U.S. Naval Observatory definition (Sun's upper limb, 34′ refraction; centre at −50′) at sea level.
-      Time zones come from the IANA database (timezonefinder polygons at ${tzRes}°; Intl for DST rules in your browser).
-      Each longitude is evaluated for its own local calendar date, so a small step appears at the International Date Line. Dates outside the generated years use the nearest generated year's solar data. Grid generated ${meta.generated}.`;
+      ${meta.pyephem} for North America (${DOM.latS}°N–${DOM.latN}°N, ${-DOM.lonW}°W–${-DOM.lonE}°W, the extent of the CartoPy notebook) on a
+      ${Math.abs(LATSTEP)}° × ${LONSTEP}° grid for every day of ${meta.years.join(', ')}, using the U.S. Naval Observatory definition
+      (Sun's upper limb, 34′ refraction; centre at −50′) at sea level. These values vary smoothly over hundreds of km, so the map interpolates
+      them continuously. Time-zone and DST borders are the only thing that changes at finer scales, so they are rasterised at about 2.5 km
+      (${tzNLON} × ${tzNLAT} cells, IANA zones from timezonefinder; your browser supplies the DST rules). The map uses a spherical Lambert Conformal Conic projection
+      (central meridian 96°W, standard parallels 33° and 45°N). Colors are 11 discrete cividis bins between the minimum and maximum of the field.
+      Dates in a year that has no grid use the nearest generated year's solar data. Generated ${meta.generated}.`;
 
     buildPresets(); syncInputs(); updateTzHint();
     let moveT; map.on('moveend', () => { clearTimeout(moveT); moveT = setTimeout(() => { placeLabels(); updateStatsAndTitle(); writeHash(); }, 120); });

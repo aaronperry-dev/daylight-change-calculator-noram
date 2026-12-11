@@ -108,3 +108,10 @@ body { color: var(--fg); background: #cfd8e3; overflow: hidden; }
   #stats { bottom: 100px; font-size: 12px; }
   #legend { bottom: 26px; }
 }
+
+#panel button#reset { margin-top: 6px; width: 100%; font: inherit; font-size: 13px; padding: 5px; border: 1px solid var(--line); border-radius: 5px; background: #fff; cursor: pointer; }
+#panel button#reset:hover { background: #eef2f8; }
+.city { background: none; border: 0; }
+.city span { position: absolute; left: 6px; top: -12px; white-space: nowrap; font: 600 11.5px/1.2 system-ui, sans-serif; color: #000;
+  text-shadow: -1px -1px 0 #fff, 1px -1px 0 #fff, -1px 1px 0 #fff, 1px 1px 0 #fff, 0 0 3px #fff; pointer-events: none; }
+.leaflet-container { font-family: inherit; }

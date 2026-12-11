@@ -75,9 +75,9 @@ def main():
     for mmdd in days:
         R, S = load_day(data_dir, year, mmdd, meta)
         errs = []
-        for lat in range(-60, 61, 10):
+        for lat in range(10, 81, 10):
             i = int(round((g["latStart"] - lat) / -g["latStep"]))
-            for lon in range(-170, 171, 40):
+            for lon in (-160, -120, -80, -40):
                 j = int(round((lon - g["lonStart"]) / g["lonStep"]))
                 ref = reference(lat, lon, year, int(mmdd[:2]), int(mmdd[2:]))
                 if ref is None or abs(R[i, j]) >= abs(meta["PD"]) // 2:
