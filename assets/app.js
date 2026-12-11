@@ -13,8 +13,10 @@
   const pad = (n) => String(n).padStart(2, '0');
 
   const state = {
-    a: '2025-08-20', b: '2025-09-22',      // default reproduces the original plot
-    layer: 'daylight', tz: true, style: 'original',
+    mode: 'change',                          // 'change' = between two dates, 'day' = one day / solar event
+    a: '2025-08-20', b: '2025-09-22',        // default reproduces the original plot
+    day: '',                                 // single-day mode date (defaults to today)
+    layer: 'daylight', tz: true, style: 'original', scheme: 'bins',
     lines: true, labels: true, cities: false, density: 0, opacity: 1,
   };
 
@@ -62,29 +64,45 @@
     if (ms) statusTimer = setTimeout(() => { el.className = ''; }, ms);
   }
 
-  // ------------------------------------------------------------------ colour maps (11 discrete bins, like cividis.resampled(11))
-  const CIVIDIS = ['#00224e', '#003170', '#2a3f6d', '#434e6c', '#575d6d', '#6a6c71', '#7d7c78', '#918b78',
-                   '#a59c74', '#bcae6c', '#d2c060', '#e9d34e', '#fee838'];
-  const GAIN = ['#fee838', '#c4dc5b', '#82c46c', '#3da06f', '#0b7a68', '#00504d'];
-  const NB = 11;
+  // ------------------------------------------------------------------ colour maps: ColorBrewer (colorbrewer2.org) palettes only
+  // Sequential palettes (9 classes) for one-signed quantities, diverging palettes (11 classes) when a field has both signs.
   const hex2rgb = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
-  function rampColor(stops, t) {
-    t = clamp(t, 0, 1);
-    const x = t * (stops.length - 1), i = Math.min(stops.length - 2, Math.floor(x)), f = x - i;
-    const a = hex2rgb(stops[i]), b = hex2rgb(stops[i + 1]);
-    return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
-  }
-  const CIV_BIN = Array.from({ length: NB }, (_, k) => rampColor(CIVIDIS, k / (NB - 1)));   // k=0 navy ... k=10 yellow
-  const GAIN_BIN = Array.from({ length: NB }, (_, k) => rampColor(GAIN, k / (NB - 1)));     // k=0 yellow ... k=10 deep green
-  const binOf = (t) => Math.min(NB - 1, Math.max(0, Math.floor(t * NB)));
+  const CB = {
+    YlOrBr: ['#ffffe5', '#fff7bc', '#fee391', '#fec44f', '#fe9929', '#ec7014', '#cc4c02', '#993404', '#662506'],
+    YlGnBu: ['#ffffd9', '#edf8b1', '#c7e9b4', '#7fcdbb', '#41b6c4', '#1d91c0', '#225ea8', '#253494', '#081d58'],
+    YlOrRd: ['#ffffcc', '#ffeda0', '#fed976', '#feb24c', '#fd8d3c', '#fc4e2a', '#e31a1c', '#bd0026', '#800026'],
+    PuBu: ['#fff7fb', '#ece7f2', '#d0d1e6', '#a6bddb', '#74a9cf', '#3690c0', '#0570b0', '#045a8d', '#023858'],
+    OrRd: ['#fff7ec', '#fee8c8', '#fdd49e', '#fdbb84', '#fc8d59', '#ef6548', '#d7301f', '#b30000', '#7f0000'],
+    Oranges: ['#fff5eb', '#fee6ce', '#fdd0a2', '#fdae6b', '#fd8d3c', '#f16913', '#d94801', '#a63603', '#7f2704'],
+    Purples: ['#fcfbfd', '#efedf5', '#dadaeb', '#bcbddc', '#9e9ac8', '#807dba', '#6a51a3', '#54278f', '#3f007d'],
+    BrBG: ['#543005', '#8c510a', '#bf812d', '#dfc27d', '#f6e8c3', '#f5f5f5', '#c7eae5', '#80cdc1', '#35978f', '#01665e', '#003c30'],
+    PuOr: ['#7f3b08', '#b35806', '#e08214', '#fdb863', '#fee0b6', '#f7f7f7', '#d8daeb', '#b2abd2', '#8073ac', '#542788', '#2d004b'],
+  };
+  const PAL = {};
+  for (const [name, hex] of Object.entries(CB)) PAL[name] = { name, rgb: hex.map(hex2rgb), div: name === 'BrBG' || name === 'PuOr' };
 
-  // returns an RGB triple for value v (same normalisation as the notebook for single-sign fields)
+  // fixed daylight-change bands (hours), classified like the reference map
+  const CLASS_EDGES = [0.75, 1, 1.25, 1.5, 2, 2.5, 3, 3.5];
+  const classIdx = (h) => { let i = 0; while (i < CLASS_EDGES.length && h >= CLASS_EDGES[i]) i++; return i; };
+  const SPECIAL_RGB = [null, hex2rgb('#d9d9d9'), hex2rgb('#ffffff')];   // 1 = sun down all day (grey), 2 = sun up all day (white)
+
+  function paletteFor(kind, mode) {
+    if (kind === 'daylight') return mode === 'mixed' ? PAL.BrBG : mode === 'pos' ? PAL.YlGnBu : PAL.YlOrBr;
+    if (kind === 'length') return PAL.YlOrRd;
+    if (kind === 'srise') return PAL.PuBu;
+    if (kind === 'sset') return PAL.OrRd;
+    return mode === 'mixed' ? PAL.PuOr : mode === 'pos' ? PAL.Purples : PAL.Oranges;     // clock-time shifts
+  }
+
+  // returns an RGB triple for value v
   function colorOf(v, f) {
-    const { mode, min, max } = f;
-    if (mode === 'seq') return CIV_BIN[binOf(clamp(v / 24, 0, 1))];
-    if (mode === 'neg') return CIV_BIN[binOf(max > min ? (v - min) / (max - min) : 1)];          // navy = most negative
-    if (mode === 'pos') return CIV_BIN[binOf(max > min ? (max - v) / (max - min) : 1)];          // navy = largest
-    return v < 0 ? CIV_BIN[binOf((v - min) / (0 - min))] : GAIN_BIN[binOf(v / max)];
+    const P = f.pal, n = P.rgb.length;
+    if (state.scheme === 'classes' && f.classes) return P.rgb[classIdx(Math.abs(v))];       // 9 sequential classes
+    let t;
+    if (P.div) { const m = Math.max(Math.abs(f.min), Math.abs(f.max)) || 1; t = (v / m + 1) / 2; }   // symmetric about zero
+    else if (f.mode === 'neg') t = f.max > f.min ? (f.max - v) / (f.max - f.min) : 1;               // darkest = largest loss / earlier shift
+    else t = f.cmax > f.cmin ? (v - f.cmin) / (f.cmax - f.cmin) : 1;                                 // darkest = largest value
+    return P.rgb[Math.min(n - 1, Math.max(0, Math.floor(t * n)))];
   }
 
   // ------------------------------------------------------------------ binary data loading
@@ -171,16 +189,27 @@
   };
 
   // ------------------------------------------------------------------ field construction
-  const HOURS_LADDER = [0.1, 0.25, 0.5, 1, 2, 3, 4, 6];
-  const MIN_LADDER = [1, 2, 5, 10, 15, 20, 30, 60, 120];
-
+  // ------------------------------------------------------------------ field construction
   function buildField() {
     const kind = state.layer, N = NLAT * NC;
     const vals = new Float32Array(N);
     let tzDelta = null, unit = 'h';
-    if (kind === 'daylight') { for (let k = 0; k < N; k++) vals[k] = dayB.len[k] - dayA.len[k]; }
-    else if (kind === 'length') { vals.set(dayB.len); }
-    else {
+    if (kind === 'daylight') {
+      for (let k = 0; k < N; k++) {
+        const la = dayA.len[k], lb = dayB.len[k];
+        // no change to show where the Sun stays down (or up) on both dates: leave blank, drawn as a special colour
+        vals[k] = (la < 0.02 && lb < 0.02) || (la > 23.98 && lb > 23.98) ? NaN : lb - la;
+      }
+    } else if (kind === 'length') { vals.set(dayA.len); }
+    else if (kind === 'srise' || kind === 'sset') {
+      unit = 'clock';                         // minutes after local midnight (unwrapped)
+      const A = kind === 'srise' ? dayA.rise : dayA.set;
+      for (let i = 0; i < NLAT; i++) for (let j = 0; j < NC; j++) {
+        const k = i * NC + j;                 // 720 + offset from local mean solar noon (+ longitude/zone terms for clock time)
+        vals[k] = A[k] + 720 - (state.tz ? 4 * (LON0 + j * LONSTEP) : 0);
+      }
+      if (state.tz) tzDelta = zoneOffsetsFor(state.day);      // absolute UTC offset of each zone
+    } else {
       unit = 'min';
       const A = kind === 'rise' ? dayA.rise : dayA.set, B = kind === 'rise' ? dayB.rise : dayB.set;
       for (let k = 0; k < N; k++) vals[k] = B[k] - A[k];
@@ -190,7 +219,7 @@
         for (let k = 0; k < zones.length; k++) tzDelta[k] = ob[k] - oa[k];
       }
     }
-    const cvals = new Float32Array(N);       // contour / statistics values include the per-zone clock change
+    const cvals = new Float32Array(N);       // statistics values include the per-zone clock term
     let mn = Infinity, mx = -Infinity;
     for (let k = 0; k < N; k++) {
       const v = tzDelta ? vals[k] + tzDelta[zoneAtGrid[k]] : vals[k];
@@ -198,8 +227,17 @@
       if (v === v) { if (v < mn) mn = v; if (v > mx) mx = v; }
     }
     if (!isFinite(mn)) { mn = 0; mx = 0; }
-    const mode = kind === 'length' ? 'seq' : (mx <= 1e-9 ? 'neg' : (mn >= -1e-9 ? 'pos' : 'mixed'));
-    field = { kind, unit, vals, cvals, tzDelta, min: mn, max: mx, mode };
+    let mode;
+    if (kind === 'length') mode = 'seq';
+    else if (kind === 'srise') mode = 'early';
+    else if (kind === 'sset') mode = 'late';
+    else mode = mx <= 1e-9 ? 'neg' : (mn >= -1e-9 ? 'pos' : 'mixed');
+    let cmin = mn, cmax = mx;                // colour range: clip polar extremes of the clock layers (2nd-98th percentile)
+    if (unit === 'clock') {
+      const a = Array.from(cvals).filter((x) => x === x).sort((p, q) => p - q);
+      if (a.length > 50) { cmin = a[Math.floor(a.length * 0.02)]; cmax = a[Math.floor(a.length * 0.98)]; }
+    }
+    field = { kind, unit, vals, cvals, tzDelta, min: mn, max: mx, cmin, cmax, mode, classes: kind === 'daylight' && mode !== 'mixed', pal: paletteFor(kind, mode) };
   }
 
   // bilinear sample on the (lat, lon) grid, masked average where NaN; NaN outside the domain
@@ -216,12 +254,22 @@
     if (c === c) { s += c * wc; w += wc; } if (d === d) { s += d * wd; w += wd; }
     return w >= 0.5 ? s / w : NaN;
   }
-  function valueAt(lat, lon) {             // field value incl. time-zone clock change; NaN if unavailable
+  function valueAt(lat, lon) {             // field value incl. time-zone clock term; NaN if unavailable
     let v = sampleGrid(field.vals, lat, lon);
     if (v === v && field.tzDelta) { const z = tzCell(lat, lon); if (z < 0) return NaN; v += field.tzDelta[z]; }
     return v;
   }
   const wrapLon = (lon) => ((((lon + 180) % 360) + 360) % 360) - 180;
+
+  // 0 = normal, 1 = Sun down all day on both dates, 2 = Sun up all day on both dates (these cells have no rise/set or change)
+  function specialAt(lat, lon) {
+    if (field.kind === 'length') return 0;
+    const a = sampleGrid(dayA.len, lat, lon), b = sampleGrid(dayB.len, lat, lon);
+    if (a !== a || b !== b) return 0;
+    if (a < 0.02 && b < 0.02) return 1;
+    if (a > 23.98 && b > 23.98) return 2;
+    return 0;
+  }
 
   // ------------------------------------------------------------------ raster layer (per-pixel inverse Lambert)
   const FieldLayer = L.GridLayer.extend({
@@ -235,9 +283,15 @@
         const y = -(coords.y * 256 + (py + 0.5) * step) * mpp;
         for (let px = 0; px < RES; px++) {
           LCC.inverse((coords.x * 256 + (px + 0.5) * step) * mpp, y, ll);
-          const v = valueAt(ll[0], wrapLon(ll[1]));
-          if (v !== v) continue;
-          const c = colorOf(v, f), o = (py * RES + px) * 4;
+          const lon = wrapLon(ll[1]);
+          const v = valueAt(ll[0], lon);
+          let c;
+          if (v !== v) {
+            const sp = (ll[0] >= DOM.latS && ll[0] <= DOM.latN && lon >= DOM.lonW && lon <= DOM.lonE) ? specialAt(ll[0], lon) : 0;
+            if (!sp) continue;
+            c = SPECIAL_RGB[sp];
+          } else c = colorOf(v, f);
+          const o = (py * RES + px) * 4;
           data[o] = c[0]; data[o + 1] = c[1]; data[o + 2] = c[2]; data[o + 3] = 255;
         }
       }
@@ -247,7 +301,7 @@
   });
 
   // ------------------------------------------------------------------ contours (marching squares + chaining)
-  function contourChains(v, NR, NCc, thr) {
+  function contourChains(v, NR, NCc, thr, lat0, latStep, lon0, lonStep) {
     const adj = new Map(), pos = new Map();
     const H = (i, j) => (i * NCc + j) * 2, V = (i, j) => (i * NCc + j) * 2 + 1;
     const link = (a, b) => {
@@ -297,57 +351,78 @@
       if (line.length > 2 && adj.get(line[line.length - 1]).includes(line[0])) line.push(line[0]);
       chains.push(line);
     }
-    return chains.map((c) => densify(c.map((id) => { const [r, q] = pos.get(id); return [LAT0 + r * LATSTEP, LON0 + q * LONSTEP]; })));
-  }
-  function densify(c, maxStep = 0.4) {     // keep long lat/lon segments on the curved Lambert grid
-    const out = [c[0]];
-    for (let k = 1; k < c.length; k++) {
-      const [a0, b0] = c[k - 1], [a1, b1] = c[k], n = Math.ceil(Math.max(Math.abs(a1 - a0), Math.abs(b1 - b0)) / maxStep);
-      for (let s = 1; s < n; s++) out.push([a0 + (a1 - a0) * s / n, b0 + (b1 - b0) * s / n]);
-      out.push(c[k]);
-    }
-    return out;
+    return chains.map((c) => c.map((id) => { const [r, q] = pos.get(id); return [lat0 + r * latStep, lon0 + q * lonStep]; }));
   }
 
+  const HOURS_LADDER = [0.1, 0.25, 0.5, 1, 2, 3, 4, 6];
+  const MIN_LADDER = [1, 2, 5, 10, 15, 20, 30, 60, 120];
+  const CLOCK_LADDER = [5, 10, 15, 20, 30, 60, 120, 180];
+
   function contourLevels() {
-    const f = field, ladder = f.unit === 'h' ? HOURS_LADDER : MIN_LADDER;
+    const f = field, ladder = f.unit === 'h' ? HOURS_LADDER : f.unit === 'clock' ? CLOCK_LADDER : MIN_LADDER;
     const lo = f.min, hi = f.max, range = hi - lo;
     if (!(range > 1e-9)) return [];
-    let k = ladder.findIndex((s) => range / s <= 26); if (k < 0) k = ladder.length - 1;
+    if (state.scheme === 'classes' && f.classes) {        // contour the class boundaries (like the reference map)
+      const sign = f.mode === 'pos' ? 1 : -1, out = [];
+      for (const e of CLASS_EDGES) { const v = sign * e; if (v >= lo - 1e-9 && v <= hi + 1e-9) out.push(v); }
+      return out;
+    }
+    let k = ladder.findIndex((s) => range / s <= 14); if (k < 0) k = ladder.length - 1;
     k = clamp(k + state.density, 0, ladder.length - 1);
     const step = ladder[k], out = [];
     for (let m = Math.ceil(lo / step - 1e-9); m * step <= hi + 1e-9; m++) out.push(Math.round(m * step * 1e6) / 1e6);
     return out;
   }
+  function fmtClock12(v) {                 // minutes after midnight -> "6:42 AM"
+    const m = ((Math.round(v) % 1440) + 1440) % 1440, h = Math.floor(m / 60);
+    return `${h % 12 || 12}:${pad(m % 60)} ${h >= 12 ? 'PM' : 'AM'}`;
+  }
   function fmtLevel(v) {
+    if (field.unit === 'clock') return fmtClock12(v);
     const t = Number(v.toFixed(2));
     const s = (f) => (f > 0 && field.kind !== 'length' ? '+' : '') + f;
     return field.unit === 'h' ? `${s(t)} hours` : `${s(t)} min`;
   }
 
-  // With a time-zone adjustment the field has 1 h (or 30 min) steps at DST borders. Contour each group of
-  // grid nodes that share the same clock offset separately so lines don't pile up along the step.
+  // Contours are traced on a finer 0.25 deg grid (interpolated from the 5 deg sun grid), one set per group of cells
+  // that share the same clock offset, so time-zone / DST steps don't pile contour lines on top of each other.
+  const CSTEP = 0.25;
   function contourFieldSets() {
-    if (!field.tzDelta) return [field.cvals];
-    const N = NLAT * NC, groups = new Map();
-    for (let k = 0; k < N; k++) {
-      const d = Math.round(field.tzDelta[zoneAtGrid[k]] * 1000) / 1000;
-      let g = groups.get(d); if (!g) { g = new Float32Array(N).fill(NaN); groups.set(d, g); }
-      g[k] = field.vals[k] + d;
+    const NR = NLAT, NC2 = Math.round((DOM.lonE - DOM.lonW) / CSTEP) + 1, N2 = NR * NC2;
+    const base = new Float32Array(N2), zi = new Int16Array(N2);
+    for (let i = 0; i < NR; i++) {
+      const lat = LAT0 + i * LATSTEP;
+      for (let j = 0; j < NC2; j++) {
+        const lon = DOM.lonW + j * CSTEP, k = i * NC2 + j;
+        base[k] = sampleGrid(field.vals, lat, lon);
+        zi[k] = field.tzDelta ? tzCell(clamp(lat, DOM.latS + 1e-6, DOM.latN - 1e-6), clamp(lon, DOM.lonW + 1e-6, DOM.lonE - 1e-6)) : 0;
+      }
     }
-    return [...groups.values()];
+    let sets;
+    if (!field.tzDelta) sets = [base];
+    else {
+      const groups = new Map();
+      for (let k = 0; k < N2; k++) {
+        if (zi[k] < 0) continue;
+        const d = Math.round(field.tzDelta[zi[k]] * 1000) / 1000;
+        let g = groups.get(d); if (!g) { g = new Float32Array(N2).fill(NaN); groups.set(d, g); }
+        g[k] = base[k] + d;
+      }
+      sets = [...groups.values()];
+    }
+    return { sets, NR, NC2 };
   }
 
   function drawContours() {
     linesGroup.clearLayers(); labelGroup.clearLayers(); lineSets = [];
     if (!state.lines) return;
-    const sets = contourFieldSets();
+    const { sets, NR, NC2 } = contourFieldSets();
     for (const lv of contourLevels()) {
       const chains = [];
-      for (const set of sets) for (const c of contourChains(set, NLAT, NC, lv)) chains.push(c);
+      for (const set of sets) for (const c of contourChains(set, NR, NC2, lv, LAT0, LATSTEP, DOM.lonW, CSTEP)) chains.push(c);
       if (!chains.length) continue;
       lineSets.push({ lv, chains });
-      L.polyline(chains, { color: '#000', weight: lv === 0 ? 2 : 1.2, opacity: 0.9, interactive: false, smoothFactor: 0.6, pane: 'linesPane' }).addTo(linesGroup);
+      L.polyline(chains, { color: '#000', weight: lv === 0 && field.unit !== 'clock' ? 2 : 1.2, opacity: 0.9, interactive: false, smoothFactor: 0.6, pane: 'linesPane' }).addTo(linesGroup);
     }
     placeLabels();
   }
@@ -358,19 +433,22 @@
     const size = map.getSize(), cx = size.x / 2, cy = size.y / 2;
     const panelOpen = !$('panel').classList.contains('hidden');
     const x0 = (panelOpen ? $('panel').offsetWidth + 30 : 40), x1 = size.x - 60, y0 = 80, y1 = size.y - 120;
-    const placed = [];
+    const placed = [], perLevel = field.unit === 'clock' ? 5 : 1;
     for (const { lv, chains } of lineSets) {
       const text = fmtLevel(lv), w = text.length * 7 + 14, h = 20, cand = [];
       for (const c of chains) {
-        for (let k = 0; k < c.length; k++) {
+        for (let k = 0; k < c.length; k += 2) {
           const p = map.latLngToContainerPoint(c[k]);
           if (p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1) continue;
           cand.push({ x: p.x, y: p.y, c, k, d: (p.x - cx) * (p.x - cx) + (p.y - cy) * (p.y - cy) });
         }
       }
       cand.sort((p, q) => p.d - q.d);
-      for (const cd of cand.slice(0, 800)) {
+      const mine = [];
+      for (const cd of cand.slice(0, 1500)) {
+        if (mine.length >= perLevel) break;
         if (placed.some((b) => Math.abs(b.x - cd.x) < (b.w + w) / 2 && Math.abs(b.y - cd.y) < (b.h + h) / 2)) continue;
+        if (mine.some((b) => Math.hypot(b.x - cd.x, b.y - cd.y) < 220)) continue;     // spread repeats of the same level
         const a = cd.c[Math.max(0, cd.k - 3)], b = cd.c[Math.min(cd.c.length - 1, cd.k + 3)];
         const pa = map.latLngToContainerPoint(a), pb = map.latLngToContainerPoint(b);
         let ang = Math.atan2(pb.y - pa.y, pb.x - pa.x) * 180 / Math.PI;
@@ -380,8 +458,8 @@
           icon: L.divIcon({ className: 'clabel', iconSize: [0, 0],
             html: `<span style="transform:translate(-50%,-50%) rotate(${ang.toFixed(1)}deg)">${text}</span>` }),
         }).addTo(labelGroup);
-        placed.push({ x: cd.x, y: cd.y, w, h });
-        break;
+        const box = { x: cd.x, y: cd.y, w, h };
+        placed.push(box); mine.push(box);
       }
     }
   }
@@ -399,7 +477,7 @@
     for (const [name, [lat, lon]] of Object.entries(CITIES)) {
       const v = valueAt(lat, lon);
       if (v !== v) continue;
-      const txt = field.unit === 'h' ? `${v.toFixed(1)} hours` : `${Math.round(v)} min`;
+      const txt = field.unit === 'clock' ? fmtClock12(v) : field.unit === 'h' ? `${v.toFixed(1)} hours` : `${Math.round(v)} min`;
       L.circleMarker([lat, lon], { radius: 4, color: '#fff', weight: 2, fillColor: '#000', fillOpacity: 1, interactive: false, pane: 'citiesPane' }).addTo(cityGroup);
       L.marker([lat, lon], { interactive: false, keyboard: false, pane: 'citiesPane',
         icon: L.divIcon({ className: 'city', iconSize: [0, 0], html: `<span>${name}<br>${txt}</span>` }) }).addTo(cityGroup);
@@ -443,42 +521,77 @@
   function updateStatsAndTitle() {
     if (!field) return;
     const { mn, mx } = viewStats();
-    const u = field.unit === 'h' ? 'hours' : 'min';
-    const f1 = (x) => (isFinite(x) ? (Math.round(x * 10) / 10).toFixed(1) : 'n/a');
-    $('stats').innerHTML = `Max: ${f1(mx)} ${u}<br>Min: ${f1(mn)} ${u}`;
-    const A = longDate(state.a) + eventTag(state.a), B = longDate(state.b) + eventTag(state.b);
-    let t1;
-    if (state.layer === 'daylight') {
-      const word = mx <= 1e-6 ? 'Lost' : mn >= -1e-6 ? 'Gained' : 'Gained / Lost';
-      t1 = `Total Daylight Hours ${word} between`;
-    } else if (state.layer === 'length') t1 = 'Hours of Daylight on';
-    else t1 = `${state.layer === 'rise' ? 'Sunrise' : 'Sunset'} Clock-Time Shift between`;
-    let t2 = state.layer === 'length' ? B : `${A} and ${B}`;
-    if (state.layer === 'rise' || state.layer === 'set') t2 += state.tz ? ' (local time zones & DST)' : ' (no time-zone / DST adjustment)';
+    const clock = field.unit === 'clock';
+    if (clock) {
+      const f = (x) => (isFinite(x) ? fmtClock12(x) : 'n/a');
+      $('stats').innerHTML = `Earliest: ${f(mn)}<br>Latest: ${f(mx)}`;
+    } else {
+      const u = field.unit === 'h' ? 'hours' : 'min';
+      const f1 = (x) => (isFinite(x) ? (Math.round(x * 10) / 10).toFixed(1) : 'n/a');
+      $('stats').innerHTML = `Max: ${f1(mx)} ${u}<br>Min: ${f1(mn)} ${u}`;
+    }
+    let t1, t2;
+    if (state.mode === 'day') {
+      const D = longDate(state.day) + eventTag(state.day);
+      t1 = state.layer === 'srise' ? 'Sunrise Time on' : state.layer === 'sset' ? 'Sunset Time on' : 'Length of Day on';
+      t2 = D + (clock ? (state.tz ? ' (local clock time, DST applied)' : ' (local mean solar time)') : '');
+    } else {
+      const A = longDate(state.a) + eventTag(state.a), B = longDate(state.b) + eventTag(state.b);
+      if (state.layer === 'daylight') {
+        const word = mx <= 1e-6 ? 'Lost' : mn >= -1e-6 ? 'Gained' : 'Gained / Lost';
+        t1 = `Total Daylight Hours ${word} between`;
+      } else t1 = `${state.layer === 'rise' ? 'Sunrise' : 'Sunset'} Clock-Time Shift between`;
+      t2 = `${A} and ${B}`;
+      if (state.layer === 'rise' || state.layer === 'set') t2 += state.tz ? ' (local time zones & DST)' : ' (no time-zone / DST adjustment)';
+    }
     $('title1').textContent = t1; $('title2').textContent = t2;
   }
 
   function updateLegend() {
-    const f = field, segs = [];
-    const lo = f.mode === 'seq' ? 0 : f.min, hi = f.mode === 'seq' ? 24 : f.max;
-    const N = 11 * 4;
-    for (let k = 0; k < N; k++) {                           // discrete bins: sample the middle of each quarter-bin
-      const v = lo + (hi - lo) * (k + 0.5) / N, c = colorOf(v, f), a = (k / N * 100).toFixed(2), b = ((k + 1) / N * 100).toFixed(2);
-      segs.push(`rgb(${c[0] | 0},${c[1] | 0},${c[2] | 0}) ${a}% ${b}%`);
+    const f = field, warm = $('legWarm'), dark = $('legDark');
+    const useClasses = state.scheme === 'classes' && f.classes;
+    if (useClasses) {
+      const rgb = f.pal.rgb, n = rgb.length;
+      $('bar').style.background = `linear-gradient(to right, ${rgb.map((c, i) =>
+        `rgb(${c[0]},${c[1]},${c[2]}) ${(i / n * 100).toFixed(2)}% ${((i + 1) / n * 100).toFixed(2)}%`).join(',')})`;
+      $('ticks').innerHTML = CLASS_EDGES.map((e, i) => `<span style="left:${((i + 1) / n * 100).toFixed(2)}%">${e}</span>`).join('');
+      warm.textContent = f.mode === 'pos' ? 'Daylight gained, hours (band edges)' : 'Daylight lost, hours (band edges)';
+      dark.textContent = '';
+    } else {
+      const lo = f.mode === 'neg' ? f.min : f.cmin, hi = f.mode === 'neg' ? f.max : f.cmax;
+      const N = 4 * f.pal.rgb.length, segs = [];
+      for (let k = 0; k < N; k++) {                           // discrete classes: sample the middle of each quarter-class
+        const v = lo + (hi - lo) * (k + 0.5) / N, c = colorOf(v, f), a = (k / N * 100).toFixed(2), b = ((k + 1) / N * 100).toFixed(2);
+        segs.push(`rgb(${c[0]},${c[1]},${c[2]}) ${a}% ${b}%`);
+      }
+      $('bar').style.background = `linear-gradient(to right, ${segs.join(',')})`;
+      const fmt = (v) => (f.unit === 'clock' ? fmtClock12(v) : f.unit === 'h' ? `${Number(v.toFixed(1))} h` : `${Math.round(v)} min`);
+      const ticks = [lo, hi]; if (lo < 0 && hi > 0 && f.unit !== 'clock') ticks.splice(1, 0, 0);
+      $('ticks').innerHTML = ticks.map((v) => `<span style="left:${hi > lo ? ((v - lo) / (hi - lo) * 100) : 0}%">${fmt(v)}</span>`).join('');
+      const mixed = f.mode === 'mixed';
+      if (f.kind === 'daylight') {
+        warm.textContent = mixed ? 'Brown = daylight lost · Teal = daylight gained' : `Lighter = least daylight ${f.mode === 'pos' ? 'gained' : 'lost'}`;
+        dark.textContent = mixed ? '' : `Darker = most daylight ${f.mode === 'pos' ? 'gained' : 'lost'}`;
+      } else if (f.kind === 'length') { warm.textContent = 'Lighter = shorter days'; dark.textContent = 'Darker = longer days'; }
+      else if (f.kind === 'srise') { warm.textContent = 'Lighter = earlier sunrise'; dark.textContent = 'Darker = later sunrise'; }
+      else if (f.kind === 'sset') { warm.textContent = 'Lighter = earlier sunset'; dark.textContent = 'Darker = later sunset'; }
+      else {
+        warm.textContent = mixed ? 'Orange = earlier · Purple = later' : `Lighter = least clock-time change`;
+        dark.textContent = mixed ? '' : (f.mode === 'pos' ? 'Darker purple = later' : 'Darker orange = earlier');
+      }
     }
-    $('bar').style.background = `linear-gradient(to right, ${segs.join(',')})`;
-    const fmt = (v) => (f.unit === 'h' ? `${Number(v.toFixed(1))} h` : `${Math.round(v)} min`);
-    const ticks = [lo, hi]; if (lo < 0 && hi > 0) ticks.splice(1, 0, 0);
-    $('ticks').innerHTML = ticks.map((v) => `<span style="left:${hi > lo ? ((v - lo) / (hi - lo) * 100) : 0}%">${fmt(v)}</span>`).join('');
-    const warm = $('legWarm'), dark = $('legDark');
-    if (f.kind === 'daylight') {
-      warm.textContent = 'Warmer colors denote least daylight change';
-      dark.textContent = f.mode === 'mixed' ? 'Navy = most daylight lost · Green = most daylight gained' : 'Darker colors denote greatest daylight change';
-    } else if (f.kind === 'length') { warm.textContent = 'Warmer colors denote longer days'; dark.textContent = 'Darker colors denote shorter days'; }
-    else {
-      warm.textContent = 'Warmer colors denote least clock-time change';
-      dark.textContent = f.mode === 'mixed' ? 'Navy = earlier · Green = later' : 'Darker colors denote greatest clock-time change';
+    // notes: regions with no rise / set, and the palette used
+    let night = false, up = false;
+    if (f.kind !== 'length') for (let k = 0; k < NLAT * NC; k++) {
+      const a = dayA.len[k], b = dayB.len[k];
+      if (a < 0.02 && b < 0.02) night = true; else if (a > 23.98 && b > 23.98) up = true;
     }
+    const when = state.mode === 'day' ? 'all day' : 'on both dates';
+    const notes = [];
+    if (night) notes.push(`<span class="sw" style="background:#d9d9d9"></span>Sun stays down ${when}`);
+    if (up) notes.push(`<span class="sw" style="background:#fff"></span>Sun stays up ${when}`);
+    notes.push(`<span class="cb">ColorBrewer ${f.pal.name}</span>`);
+    $('legNote').innerHTML = notes.join(' &nbsp; ');
   }
 
   // ------------------------------------------------------------------ popup
@@ -512,7 +625,8 @@
       return;
     }
     const zone = zones[zi];
-    const ea = dayEvents(dayA, state.a, lat, lon), eb = dayEvents(dayB, state.b, lat, lon);
+    const dateA = state.mode === 'day' ? state.day : state.a;
+    const ea = dayEvents(dayA, dateA, lat, lon), eb = dayEvents(dayB, state.b, lat, lon);
     const hemi = `${Math.abs(lat).toFixed(2)}°${lat >= 0 ? 'N' : 'S'}, ${Math.abs(lon).toFixed(2)}°${lon >= 0 ? 'E' : 'W'}`;
     const cell = (ev, k) => (ev.kind === 'N' ? fmtClock(ev[k], zone) : ev.kind === 'PD' ? 'Sun up all day' : 'Sun down all day');
     const dlt = (k) => {
@@ -520,7 +634,12 @@
       let d = clockMin(eb[k], zone) - clockMin(ea[k], zone); if (d > 720) d -= 1440; if (d < -720) d += 1440;
       return fmtDelta(d);
     };
-    const html = `<b>${hemi}</b> <span class="tzn">${zone.replace(/_/g, ' ')}</span>
+    const html = state.mode === 'day' ? `<b>${hemi}</b> <span class="tzn">${zone.replace(/_/g, ' ')}</span>
+      <table><tr><th></th><th>${shortDate(state.day)}</th></tr>
+      <tr><td>Sunrise</td><td>${cell(ea, 'rise')}</td></tr>
+      <tr><td>Sunset</td><td>${cell(ea, 'set')}</td></tr>
+      <tr><td>Daylight</td><td>${fmtDur(ea.len)}</td></tr></table>
+      <div class="note">Local clock time in this zone (its DST rules applied).</div>` : `<b>${hemi}</b> <span class="tzn">${zone.replace(/_/g, ' ')}</span>
       <table><tr><th></th><th>${shortDate(state.a)}</th><th>${shortDate(state.b)}</th><th>Change</th></tr>
       <tr><td>Sunrise</td><td>${cell(ea, 'rise')}</td><td>${cell(eb, 'rise')}</td><td>${dlt('rise')}</td></tr>
       <tr><td>Sunset</td><td>${cell(ea, 'set')}</td><td>${cell(eb, 'set')}</td><td>${dlt('set')}</td></tr>
@@ -536,7 +655,9 @@
     const my = ++refreshToken;
     try {
       toast('Loading…', false, 0);
-      const [a, b] = await Promise.all([loadDay(state.a), loadDay(state.b)]);
+      let a, b;
+      if (state.mode === 'day') { a = b = await loadDay(state.day); }
+      else [a, b] = await Promise.all([loadDay(state.a), loadDay(state.b)]);
       if (my !== refreshToken) return;
       dayA = a; dayB = b;
       buildField(); updateLegend(); fieldLayer.redraw(); drawContours(); drawCities(); updateStatsAndTitle();
@@ -550,11 +671,15 @@
   }
 
   function updateTzHint() {
-    const rs = state.layer === 'rise' || state.layer === 'set';
-    $('tzHint').textContent = rs
-      ? (state.tz ? 'Sunrise/sunset shifts are in local clock time, including any DST change between the two dates.'
-                  : 'Shifts are relative to mean solar time (no time-zone or DST change applied).')
-      : 'Daylight duration is a property of the Sun, so it is unaffected by time zones or DST. The toggle applies to the sunrise / sunset layers; map clicks always show local clock times.';
+    const clock = state.layer === 'srise' || state.layer === 'sset', shift = state.layer === 'rise' || state.layer === 'set';
+    $('tzLabel').textContent = clock ? 'Apply time zones & DST (local clock time)' : 'Apply time zones & DST (local clock time)';
+    $('tzHint').textContent = clock
+      ? (state.tz ? 'Times are local clock times, using each location\u2019s time zone and its DST rule on that date.'
+                  : 'Times are local mean solar time (solar noon = 12:00 at every longitude), with no time zones.')
+      : shift
+        ? (state.tz ? 'Sunrise/sunset shifts are in local clock time, including any DST change between the two dates.'
+                    : 'Shifts are relative to mean solar time (no time-zone or DST change applied).')
+        : 'Daylight duration is a property of the Sun, so it is unaffected by time zones or DST. The toggle applies to the sunrise / sunset layers; map clicks always show local clock times.';
   }
 
   // ------------------------------------------------------------------ basemap (vector, Natural Earth 1:50m)
@@ -595,46 +720,95 @@
   }
 
   // ------------------------------------------------------------------ URL hash
+  const LAYERS = { change: ['daylight', 'rise', 'set'], day: ['srise', 'sset', 'length'] };
+  const isoRe = /^\d{4}-\d{2}-\d{2}$/;
+  const localISO = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   let hashTimer;
   function writeHash() {
     clearTimeout(hashTimer);
     hashTimer = setTimeout(() => {
       const c = map.getCenter();
-      const h = `a=${state.a}&b=${state.b}&l=${state.layer}&tz=${state.tz ? 1 : 0}&st=${state.style}&v=${c.lat.toFixed(2)},${c.lng.toFixed(2)},${map.getZoom()}`;
+      const h = `m=${state.mode}&a=${state.a}&b=${state.b}&d=${state.day}&l=${state.layer}&tz=${state.tz ? 1 : 0}&st=${state.style}&sc=${state.scheme}&v=${c.lat.toFixed(2)},${c.lng.toFixed(2)},${map.getZoom()}`;
       history.replaceState(null, '', '#' + h);
     }, 300);
   }
   function readHash() {
     const p = new URLSearchParams(location.hash.slice(1)); let view = null;
-    if (/^\d{4}-\d{2}-\d{2}$/.test(p.get('a') || '')) state.a = p.get('a');
-    if (/^\d{4}-\d{2}-\d{2}$/.test(p.get('b') || '')) state.b = p.get('b');
-    if (['daylight', 'length', 'rise', 'set'].includes(p.get('l'))) state.layer = p.get('l');
+    state.day = localISO(new Date());
+    if (isoRe.test(p.get('a') || '')) state.a = p.get('a');
+    if (isoRe.test(p.get('b') || '')) state.b = p.get('b');
+    if (isoRe.test(p.get('d') || '')) state.day = p.get('d');
+    if (['change', 'day'].includes(p.get('m'))) state.mode = p.get('m');
+    const l = p.get('l');
+    if (l === 'length' && !p.get('m')) { state.mode = 'day'; if (!p.get('d')) state.day = state.b; }   // old links
+    if ([...LAYERS.change, ...LAYERS.day].includes(l)) state.layer = l;
+    if (!LAYERS[state.mode].includes(state.layer)) state.layer = LAYERS[state.mode][0];
     if (p.get('tz') !== null) state.tz = p.get('tz') !== '0';
     if (STYLES[p.get('st')]) state.style = p.get('st');
+    if (['bins', 'classes'].includes(p.get('sc'))) state.scheme = p.get('sc');
     if (p.get('v')) { const v = p.get('v').split(',').map(Number); if (v.length === 3 && v.every(isFinite)) view = v; }
     return view;
   }
 
   // ------------------------------------------------------------------ presets
-  function buildPresets() {
-    const now = new Date(), today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`, Y = now.getFullYear();
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const nice = (iso) => { const [y, m, d] = iso.split('-').map(Number); return `${MONTHS[m - 1]} ${d}, ${y}`; };
+  const addDays = (iso, n) => { const [y, m, d] = iso.split('-').map(Number); const t = new Date(Date.UTC(y, m - 1, d + n)); return `${t.getUTCFullYear()}-${pad(t.getUTCMonth() + 1)}-${pad(t.getUTCDate())}`; };
+  function solarEvents() {                 // solstices / equinoxes, with the date in the viewer's own time zone
     const evs = [];
-    for (const [y, o] of Object.entries(meta.events)) for (const [k, iso] of Object.entries(o)) evs.push({ name: EVENT_NAMES[k], date: iso.slice(0, 10), key: k, y: +y });
-    evs.sort((p, q) => (p.date < q.date ? -1 : 1));
-    const ev = (k, y) => (evs.find((e) => e.key === k && e.y === y) || {}).date;
-    const next = evs.find((e) => e.date > today);
-    const list = [{ label: 'Original plot: Aug 20 → Autumnal Equinox 2025', a: '2025-08-20', b: ev('September Equinox', 2025) || '2025-09-22' }];
-    if (next) list.push({ label: `Today → ${next.name} (${next.date})`, a: today, b: next.date });
-    const add = (label, a, b) => { if (a && b) list.push({ label, a, b }); };
-    add(`Summer → Winter Solstice ${Y}`, ev('June Solstice', Y), ev('December Solstice', Y));
-    add(`Winter Solstice ${Y} → Summer Solstice ${Y + 1}`, ev('December Solstice', Y), ev('June Solstice', Y + 1));
-    add(`Vernal → Autumnal Equinox ${Y}`, ev('March Equinox', Y), ev('September Equinox', Y));
-    add(`Autumnal Equinox → Winter Solstice ${Y}`, ev('September Equinox', Y), ev('December Solstice', Y));
-    const sel = $('preset');
-    sel.innerHTML = '<option value="">Presets…</option>' + list.map((p, i) => `<option value="${i}">${p.label}</option>`).join('');
-    sel.onchange = () => { const p = list[+sel.value]; if (!p) return; state.a = p.a; state.b = p.b; syncInputs(); refresh(); sel.value = ''; };
+    for (const [y, o] of Object.entries(meta.events)) for (const [k, iso] of Object.entries(o)) {
+      evs.push({ name: EVENT_NAMES[k], key: k, y: +y, date: localISO(new Date(iso.replace('Z', ':00Z'))) });
+    }
+    return evs.sort((p, q) => (p.date < q.date ? -1 : 1));
   }
-  function syncInputs() { $('dateA').value = state.a; $('dateB').value = state.b; }
+  function buildPresets() {
+    const today = localISO(new Date()), evs = solarEvents(), sel = $('preset');
+    const upcoming = evs.filter((e) => e.date > today).slice(0, 4);
+    const prev = evs.filter((e) => e.date <= today).slice(-1);
+    const list = [];
+    if (state.mode === 'day') {
+      list.push({ label: `Today (${nice(today)})`, day: today });
+      list.push({ label: 'Tomorrow', day: addDays(today, 1) });
+      for (const e of [...prev, ...upcoming]) list.push({ label: `${e.name} ${e.y} (${nice(e.date)})`, day: e.date });
+      for (const e of evs.filter((x) => x.y === new Date().getFullYear() + 1 && !upcoming.includes(x)).slice(0, 4)) list.push({ label: `${e.name} ${e.y} (${nice(e.date)})`, day: e.date });
+    } else {
+      list.push({ label: 'Original plot: Aug 20 → Autumnal Equinox 2025', a: '2025-08-20', b: (evs.find((e) => e.key === 'September Equinox' && e.y === 2025) || {}).date || '2025-09-22' });
+      for (const e of upcoming) list.push({ label: `Today → ${e.name} ${e.y} (${nice(e.date)})`, a: today, b: e.date });
+      list.push({ label: 'Today → 30 days from now', a: today, b: addDays(today, 30) });
+      list.push({ label: '30 days ago → Today', a: addDays(today, -30), b: today });
+      const seq = [...prev, ...upcoming];
+      for (let i = 0; i + 1 < seq.length; i++) list.push({ label: `${seq[i].name} ${seq[i].y} → ${seq[i + 1].name} ${seq[i + 1].y}`, a: seq[i].date, b: seq[i + 1].date });
+      const find = (k, y) => (evs.find((e) => e.key === k && e.y === y) || {}).date;
+      const Y = new Date().getFullYear();
+      const pair = (label, a, b) => { if (a && b && !list.some((p) => p.a === a && p.b === b)) list.push({ label, a, b }); };
+      pair(`Vernal → Autumnal Equinox ${Y}`, find('March Equinox', Y), find('September Equinox', Y));
+      pair(`Summer → Winter Solstice ${Y}`, find('June Solstice', Y), find('December Solstice', Y));
+      pair(`Winter Solstice ${Y} → Summer Solstice ${Y + 1}`, find('December Solstice', Y), find('June Solstice', Y + 1));
+    }
+    sel.innerHTML = '<option value="">Presets…</option>' + list.map((p, i) => `<option value="${i}">${p.label}</option>`).join('');
+    sel.onchange = () => {
+      const p = list[+sel.value]; if (!p) return;
+      if (p.day) state.day = p.day; else { state.a = p.a; state.b = p.b; }
+      syncInputs(); refresh(); sel.value = '';
+    };
+  }
+  function syncInputs() { $('dateA').value = state.a; $('dateB').value = state.b; $('dateD').value = state.day; }
+
+  function applyModeUI() {
+    const day = state.mode === 'day';
+    $('rowChange').hidden = day; $('rowDay').hidden = !day; $('swap').hidden = day;
+    $('layersChange').hidden = day; $('layersDay').hidden = !day;
+    $('datesHead').textContent = day ? 'Date / solar event' : 'Dates';
+    document.querySelectorAll('input[name=mode]').forEach((r) => { r.checked = r.value === state.mode; });
+    document.querySelectorAll('input[name=layer]').forEach((r) => { r.checked = r.value === state.layer; });
+    buildPresets(); syncInputs();
+  }
+  function setMode(m) {
+    if (m === state.mode) return;
+    state.mode = m; state.layer = LAYERS[m][0];
+    if (m === 'day' && state.day === '') state.day = localISO(new Date());
+    applyModeUI(); refresh();
+  }
 
   // ------------------------------------------------------------------ init
   async function init() {
@@ -656,7 +830,7 @@
       const z = tzCell(clamp(LAT0 + i * LATSTEP, DOM.latS + 1e-6, DOM.latN - 1e-6), clamp(LON0 + j * LONSTEP, DOM.lonW + 1e-6, DOM.lonE - 1e-6));
       zoneAtGrid[i * NC + j] = z < 0 ? 0 : z;
     }
-    basemap = await (await fetch('data/basemap.json')).json();
+    basemap = JSON.parse(new TextDecoder().decode(await fetchGz('data/basemap.json.gz')));
 
     const view = readHash();
     map = L.map('map', { crs: LCC_CRS, center: [40, -96], zoom: 1, minZoom: 0, maxZoom: 7, zoomSnap: 0.25, zoomDelta: 0.5, wheelPxPerZoomLevel: 90,
@@ -674,8 +848,12 @@
 
     // controls
     $('style').value = state.style; $('useTz').checked = state.tz; $('opacity').value = state.opacity;
-    document.querySelectorAll('input[name=layer]').forEach((r) => { r.checked = r.value === state.layer; r.onchange = () => { state.layer = r.value; refresh(); }; });
+    $('scheme').value = state.scheme;
     let dt; const debounced = () => { clearTimeout(dt); dt = setTimeout(refresh, 150); };
+    document.querySelectorAll('input[name=layer]').forEach((r) => { r.onchange = () => { if (r.checked) { state.layer = r.value; refresh(); } }; });
+    document.querySelectorAll('input[name=mode]').forEach((r) => { r.onchange = () => { if (r.checked) setMode(r.value); }; });
+    $('scheme').onchange = () => { state.scheme = $('scheme').value; if (field) { fieldLayer.redraw(); updateLegend(); drawContours(); } writeHash(); };
+    $('dateD').onchange = () => { if ($('dateD').value) { state.day = $('dateD').value; debounced(); } };
     $('dateA').onchange = () => { if ($('dateA').value) { state.a = $('dateA').value; debounced(); } };
     $('dateB').onchange = () => { if ($('dateB').value) { state.b = $('dateB').value; debounced(); } };
     $('swap').onclick = () => { [state.a, state.b] = [state.b, state.a]; syncInputs(); refresh(); };
@@ -696,10 +874,10 @@
       (Sun's upper limb, 34′ refraction; centre at −50′) at sea level. These values vary smoothly over hundreds of km, so the map interpolates
       them continuously. Time-zone and DST borders are the only thing that changes at finer scales, so they are rasterised at about 2.5 km
       (${tzNLON} × ${tzNLAT} cells, IANA zones from timezonefinder; your browser supplies the DST rules). The map uses a spherical Lambert Conformal Conic projection
-      (central meridian 96°W, standard parallels 33° and 45°N). Colors are 11 discrete cividis bins between the minimum and maximum of the field.
+      (central meridian 96°W, standard parallels 33° and 45°N). Colours are ColorBrewer palettes (sequential for one-signed fields, diverging when a field has both signs), binned into 9 or 11 classes.
       Dates in a year that has no grid use the nearest generated year's solar data. Generated ${meta.generated}.`;
 
-    buildPresets(); syncInputs(); updateTzHint();
+    applyModeUI(); updateTzHint();
     let moveT; map.on('moveend', () => { clearTimeout(moveT); moveT = setTimeout(() => { placeLabels(); updateStatsAndTitle(); writeHash(); }, 120); });
     map.on('click', showPopup);
     await refresh();

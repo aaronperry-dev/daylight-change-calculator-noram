@@ -9,6 +9,13 @@ Pan/zoom map of **daylight hours gained or lost between any two dates**, recreat
   hundreds of km, so the browser interpolates them continuously instead of storing a ~2.5 km grid for every day.
 * **~2.5 km time-zone raster:** the one thing that does change at kilometre scales is the time-zone / DST border, so
   those are rasterised at 0.25°/11 ≈ 2.5 km (5720 × 3080 cells, ~90 KB gzipped) and looked up per pixel.
+* **Two map types:** *Change between two dates* (daylight hours gained/lost, plus sunrise / sunset clock-time shifts) and
+  *Sunrise / sunset on one day or solar event* (sunrise time, sunset time, length of day for any date, solstice or equinox).
+  Presets cover today → next solstice/equinox, event-to-event spans, ±30 days, and the original plot; the single-day mode has
+  Today / Tomorrow / each solstice and equinox. Regions where the Sun stays down (or up) all day are drawn grey (or pale yellow).
+  Colours are **ColorBrewer** palettes only, chosen per product: daylight lost → YlOrBr, gained → YlGnBu, mixed → BrBG (diverging);
+  length of day → YlOrRd; sunrise time → PuBu; sunset time → OrRd; clock-time shifts → Oranges / Purples, or PuOr (diverging) when both signs occur.
+  Choose binned-to-range classes or fixed hour bands (< 0.75 h … > 3.5 h, with contours on the band edges).
 * The browser draws the filled field, contour lines with labels, a legend and a viewport Max/Min box,
   and shows sunrise/sunset/daylight for both dates when you click anywhere on the map.
 * **Time zones / DST:** daylight *duration* does not depend on clocks, so that layer is unaffected.
@@ -20,9 +27,8 @@ Pan/zoom map of **daylight hours gained or lost between any two dates**, recreat
 Everything is static: `index.html` + `assets/` + `data/`. Leaflet is vendored in `vendor/`.
 The map uses a **Lambert Conformal Conic** projection like the notebook (central meridian 96°W, standard
 parallels 33°/45°N, spherical), drawn in Leaflet with a custom CRS. The basemap (land, lakes, coastline, state/province
-lines, borders) is a small vector file, `data/basemap.json`, built from Natural Earth 1:50m by
-`scripts/build_basemap.py` (needs `shapely`; the generated file is already committed). Colours are 11 discrete
-cividis bins between the field's minimum and maximum, as in the notebook. No external tile servers are used.
+lines, borders) is a small vector file, `data/basemap.json.gz`, built from Natural Earth 1:50m for the **whole world** (north of 60°S; the sun grid itself is North America only) by
+`scripts/build_basemap.py` (needs `shapely`; the generated file is already committed). Colours are ColorBrewer classes (see above). No external tile servers are used.
 
 ## Deploy
 

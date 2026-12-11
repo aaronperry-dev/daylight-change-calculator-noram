@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Daylight Change Explorer</title>
-  <meta name="description" content="Pan/zoom Lambert Conformal map of North American daylight hours gained or lost between two dates, with local time zone and DST-aware sunrise/sunset shifts. Gridded with PyEphem using the USNO rise/set convention.">
+  <meta name="description" content="Pan/zoom Lambert Conformal map of North American daylight hours gained or lost between two dates, plus sunrise and sunset times for any day or solar event, with local time zones and DST. Gridded with PyEphem using the USNO rise/set convention.">
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="assets/style.css">
 </head>
@@ -20,10 +20,19 @@
     <p class="sub">Gridded sunrise/sunset from PyEphem using the U.S. Naval Observatory rise/set convention.</p>
 
     <section>
-      <h2>Dates</h2>
-      <div class="row">
+      <h2>Map type</h2>
+      <label class="opt"><input type="radio" name="mode" value="change" checked> Change between two dates</label>
+      <label class="opt"><input type="radio" name="mode" value="day"> Sunrise / sunset on one day or solar event</label>
+    </section>
+
+    <section>
+      <h2 id="datesHead">Dates</h2>
+      <div class="row" id="rowChange">
         <label>Start <input type="date" id="dateA"></label>
         <label>End <input type="date" id="dateB"></label>
+      </div>
+      <div class="row" id="rowDay" hidden>
+        <label>Date <input type="date" id="dateD"></label>
       </div>
       <div class="row">
         <select id="preset" aria-label="Date presets"></select>
@@ -33,15 +42,21 @@
 
     <section>
       <h2>Layer</h2>
-      <label class="opt"><input type="radio" name="layer" value="daylight" checked> Daylight hours gained / lost</label>
-      <label class="opt"><input type="radio" name="layer" value="length"> Daylight length on end date</label>
-      <label class="opt"><input type="radio" name="layer" value="rise"> Sunrise clock-time shift</label>
-      <label class="opt"><input type="radio" name="layer" value="set"> Sunset clock-time shift</label>
+      <div id="layersChange">
+        <label class="opt"><input type="radio" name="layer" value="daylight" checked> Daylight hours gained / lost</label>
+        <label class="opt"><input type="radio" name="layer" value="rise"> Sunrise clock-time shift</label>
+        <label class="opt"><input type="radio" name="layer" value="set"> Sunset clock-time shift</label>
+      </div>
+      <div id="layersDay" hidden>
+        <label class="opt"><input type="radio" name="layer" value="srise"> Sunrise time</label>
+        <label class="opt"><input type="radio" name="layer" value="sset"> Sunset time</label>
+        <label class="opt"><input type="radio" name="layer" value="length"> Length of day</label>
+      </div>
     </section>
 
     <section>
       <h2>Time zones</h2>
-      <label class="opt"><input type="checkbox" id="useTz" checked> Apply time zones &amp; DST (local clock time)</label>
+      <label class="opt"><input type="checkbox" id="useTz" checked> <span id="tzLabel">Apply time zones &amp; DST (local clock time)</span></label>
       <p class="hint" id="tzHint"></p>
     </section>
 
@@ -64,6 +79,12 @@
           <option value="dark">Dark</option>
         </select>
       </label>
+      <label class="opt">Colours
+        <select id="scheme">
+          <option value="bins">ColorBrewer, range bins</option>
+          <option value="classes">ColorBrewer, fixed hour bands</option>
+        </select>
+      </label>
       <label class="opt"><input type="checkbox" id="showCities"> City values</label>
       <button id="reset" type="button">Reset view</button>
     </section>
@@ -79,6 +100,7 @@
     <div id="bar"></div>
     <div id="ticks"></div>
     <div class="dark" id="legDark"></div>
+    <div id="legNote"></div>
   </div>
 
   <div id="stats" class="card"></div>
