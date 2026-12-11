@@ -1,0 +1,46 @@
+name: Update daylight grids
+
+on:
+  workflow_dispatch:
+    inputs:
+      years:
+        description: "Space-separated years to generate (blank = next year)"
+        required: false
+        default: ""
+  schedule:
+    - cron: "17 6 1 12 *"   # 1 December: generate next year's grids
+
+permissions:
+  contents: write
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Generate data
+        env:
+          INPUT_YEARS: ${{ github.event.inputs.years }}
+        run: |
+          YEARS="$INPUT_YEARS"
+          if [ -z "$YEARS" ]; then YEARS=$(( $(date -u +%Y) + 1 )); fi
+          echo "Generating: $YEARS"
+          python scripts/generate_data.py --years $YEARS --out data
+
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data
+          git diff --cached --quiet || git commit -m "Update daylight grids"
+          git push

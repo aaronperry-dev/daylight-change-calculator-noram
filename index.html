@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Daylight Change Explorer</title>
+  <meta name="description" content="Pan/zoom map of daylight hours gained or lost between two dates, with local time zone and DST-aware sunrise/sunset shifts. Gridded with PyEphem using the USNO rise/set convention.">
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <div id="map" aria-label="Daylight change map"></div>
+
+  <div id="title" class="card"><div id="title1"></div><div id="title2"></div></div>
+
+  <button id="panel-toggle" class="card" aria-expanded="true" aria-controls="panel" title="Show / hide controls">&#9776;</button>
+
+  <aside id="panel" class="card">
+    <h1>Daylight Change Explorer</h1>
+    <p class="sub">Gridded sunrise/sunset from PyEphem using the U.S. Naval Observatory rise/set convention.</p>
+
+    <section>
+      <h2>Dates</h2>
+      <div class="row">
+        <label>Start <input type="date" id="dateA"></label>
+        <label>End <input type="date" id="dateB"></label>
+      </div>
+      <div class="row">
+        <select id="preset" aria-label="Date presets"></select>
+        <button id="swap" type="button" title="Swap start and end">&#8646;</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Layer</h2>
+      <label class="opt"><input type="radio" name="layer" value="daylight" checked> Daylight hours gained / lost</label>
+      <label class="opt"><input type="radio" name="layer" value="length"> Daylight length on end date</label>
+      <label class="opt"><input type="radio" name="layer" value="rise"> Sunrise clock-time shift</label>
+      <label class="opt"><input type="radio" name="layer" value="set"> Sunset clock-time shift</label>
+    </section>
+
+    <section>
+      <h2>Time zones</h2>
+      <label class="opt"><input type="checkbox" id="useTz" checked> Apply time zones &amp; DST (local clock time)</label>
+      <p class="hint" id="tzHint"></p>
+    </section>
+
+    <section>
+      <h2>Contours</h2>
+      <label class="opt"><input type="checkbox" id="showLines" checked> Contour lines</label>
+      <label class="opt"><input type="checkbox" id="showLabels" checked> Line labels</label>
+      <label class="opt">Density
+        <select id="density"><option value="-1">Finer</option><option value="0" selected>Auto</option><option value="1">Coarser</option></select>
+      </label>
+    </section>
+
+    <section>
+      <h2>Display</h2>
+      <label class="opt">Overlay opacity <input type="range" id="opacity" min="0.1" max="1" step="0.05" value="0.72"></label>
+      <label class="opt">Basemap
+        <select id="base">
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+          <option value="imagery">Satellite</option>
+          <option value="osm">OpenStreetMap</option>
+        </select>
+      </label>
+    </section>
+
+    <details>
+      <summary>About the data</summary>
+      <p class="hint" id="about"></p>
+    </details>
+  </aside>
+
+  <div id="legend" class="card">
+    <div class="warm" id="legWarm"></div>
+    <div id="bar"></div>
+    <div id="ticks"></div>
+    <div class="dark" id="legDark"></div>
+  </div>
+
+  <div id="stats" class="card"></div>
+
+  <div id="credit" class="card">
+    Generated using PyEphem<br>
+    Data compiled and map created by Aaron Perry (<a href="https://aaronperry-dev.github.io" target="_blank" rel="noopener">aaronperry-dev.github.io</a>)
+  </div>
+
+  <div id="status" role="status"></div>
+
+  <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>
