@@ -240,6 +240,10 @@ def main():
     if not args.skip_tz and (args.rebuild_tz or not tz_ok):
         print("building time zone raster ...", flush=True)
         meta["tz"] = build_tz_grid(out)
+        with open(meta_path, "w") as f:                    # tzlines needs the new meta/raster on disk
+            json.dump(meta, f, separators=(",", ":"))
+        import subprocess
+        subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "build_tzlines.py"), "--data", out], check=False)
     years = sorted(set(meta.get("years", [])) | set(args.years))
     meta.update({
         "domain": {"latN": LAT_TOP, "latS": LAT_BOTTOM, "lonW": LON_W, "lonE": LON_E},

@@ -61,6 +61,14 @@
     </section>
 
     <section>
+      <h2>Map features</h2>
+      <label class="opt"><input type="checkbox" id="showPlaces" checked> Cities &amp; towns (more as you zoom in)</label>
+      <label class="opt"><input type="checkbox" id="showPlaceVals"> Show map value at each place</label>
+      <label class="opt"><input type="checkbox" id="showTzLines" checked> Time-zone boundaries</label>
+      <label class="opt"><input type="checkbox" id="showHover" checked> Hover tooltip (zone, time, values)</label>
+    </section>
+
+    <section>
       <h2>Contours</h2>
       <label class="opt"><input type="checkbox" id="showLines" checked> Contour lines</label>
       <label class="opt"><input type="checkbox" id="showLabels" checked> Line labels</label>
@@ -79,13 +87,19 @@
           <option value="dark">Dark</option>
         </select>
       </label>
-      <label class="opt">Colours
-        <select id="scheme">
-          <option value="bins">ColorBrewer, range bins</option>
-          <option value="classes">ColorBrewer, fixed hour bands</option>
+      <label class="opt">Colour ramp
+        <select id="ramp">
+          <option value="turbo">Turbo (rainbow)</option>
+          <option value="spectral">ColorBrewer Spectral (rainbow)</option>
+          <option value="brewer">ColorBrewer, per product</option>
         </select>
       </label>
-      <label class="opt"><input type="checkbox" id="showCities"> City values</label>
+      <label class="opt">Colour classes
+        <select id="scheme">
+          <option value="bins">Bins across the range</option>
+          <option value="classes">Fixed hour bands</option>
+        </select>
+      </label>
       <button id="reset" type="button">Reset view</button>
     </section>
 
@@ -109,6 +123,8 @@
     Generated using PyEphem<br>
     Data compiled and map created by Aaron Perry (<a href="https://aaronperry-dev.github.io" target="_blank" rel="noopener">aaronperry-dev.github.io</a>)
   </div>
+
+  <div id="tip" role="tooltip"></div>
 
   <div id="status" role="status"></div>
 

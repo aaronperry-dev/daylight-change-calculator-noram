@@ -16,7 +16,8 @@
     mode: 'change',                          // 'change' = between two dates, 'day' = one day / solar event
     a: '2025-08-20', b: '2025-09-22',        // default reproduces the original plot
     day: '',                                 // single-day mode date (defaults to today)
-    layer: 'daylight', tz: true, style: 'original', scheme: 'bins',
+    layer: 'daylight', tz: true, style: 'original', scheme: 'bins', ramp: 'turbo',
+    places: true, placeVals: false, tzLines: true, hover: true,
     lines: true, labels: true, cities: false, density: 0, opacity: 1,
   };
 
@@ -24,7 +25,7 @@
   let tzIdx, tzNLON, tzNLAT, tzRes, tzLat0, tzLon0, zones, zoneAtGrid;
   const dayCache = new Map();
   let dayA, dayB, field, lineSets = [], basemap;
-  let map, fieldLayer, linesGroup, labelGroup, cityGroup, landGroup, lakeGroup, coastGroup, stateGroup, borderGroup;
+  let map, fieldLayer, linesGroup, labelGroup, tzGroup, landGroup, lakeGroup, coastGroup, stateGroup, borderGroup;
 
   // ------------------------------------------------------------------ Lambert conformal conic (spherical)
   const LCC = (() => {
@@ -79,7 +80,23 @@
     PuOr: ['#7f3b08', '#b35806', '#e08214', '#fdb863', '#fee0b6', '#f7f7f7', '#d8daeb', '#b2abd2', '#8073ac', '#542788', '#2d004b'],
   };
   const PAL = {};
-  for (const [name, hex] of Object.entries(CB)) PAL[name] = { name, rgb: hex.map(hex2rgb), div: name === 'BrBG' || name === 'PuOr' };
+  for (const [name, hex] of Object.entries(CB)) PAL[name] = { name, label: 'ColorBrewer ' + name, rgb: hex.map(hex2rgb), div: name === 'BrBG' || name === 'PuOr' };
+
+  // Rainbow-type ramps, "direct": low values = cool (blue/purple), high values = warm (red)
+  function turboRGB(t) {                    // polynomial approximation of Google's Turbo colormap (Apache-2.0)
+    t = clamp(t, 0, 1);
+    const r = 0.13572138 + t * (4.61539260 + t * (-42.66032258 + t * (132.13108234 + t * (-152.94239396 + t * 59.28637943))));
+    const g = 0.09140261 + t * (2.19418839 + t * (4.84296658 + t * (-14.18503333 + t * (4.27729857 + t * 2.82956604))));
+    const b = 0.10667330 + t * (12.64194608 + t * (-60.58204836 + t * (110.36276771 + t * (-89.90310912 + t * 27.34824973))));
+    return [r, g, b].map((x) => Math.round(255 * clamp(x, 0, 1)));
+  }
+  const turboN = (n) => Array.from({ length: n }, (_, i) => turboRGB(0.04 + 0.92 * i / (n - 1)));
+  PAL.Turbo = { name: 'Turbo', label: 'Turbo colormap', rgb: turboN(11), rgb9: turboN(9), direct: true };
+  PAL.Spectral = {
+    name: 'Spectral', label: 'ColorBrewer Spectral (rainbow)', direct: true,
+    rgb: ['#9e0142', '#d53e4f', '#f46d43', '#fdae61', '#fee08b', '#ffffbf', '#e6f598', '#abdda4', '#66c2a5', '#3288bd', '#5e4fa2'].reverse().map(hex2rgb),
+    rgb9: ['#d53e4f', '#f46d43', '#fdae61', '#fee08b', '#ffffbf', '#e6f598', '#abdda4', '#66c2a5', '#3288bd'].reverse().map(hex2rgb),
+  };
 
   // fixed daylight-change bands (hours), classified like the reference map
   const CLASS_EDGES = [0.75, 1, 1.25, 1.5, 2, 2.5, 3, 3.5];
@@ -87,6 +104,8 @@
   const SPECIAL_RGB = [null, hex2rgb('#d9d9d9'), hex2rgb('#ffffff')];   // 1 = sun down all day (grey), 2 = sun up all day (white)
 
   function paletteFor(kind, mode) {
+    if (state.ramp === 'turbo') return PAL.Turbo;
+    if (state.ramp === 'spectral') return PAL.Spectral;
     if (kind === 'daylight') return mode === 'mixed' ? PAL.BrBG : mode === 'pos' ? PAL.YlGnBu : PAL.YlOrBr;
     if (kind === 'length') return PAL.YlOrRd;
     if (kind === 'srise') return PAL.PuBu;
@@ -95,11 +114,15 @@
   }
 
   // returns an RGB triple for value v
+  // 9 fixed hour bands, ordered by increasing magnitude (direct ramps: low values cool, high values warm)
+  const classColors = (f) => (f.pal.direct ? (f.mode === 'pos' ? f.pal.rgb9 : f.pal.rgb9.slice().reverse()) : f.pal.rgb);
+
   function colorOf(v, f) {
     const P = f.pal, n = P.rgb.length;
-    if (state.scheme === 'classes' && f.classes) return P.rgb[classIdx(Math.abs(v))];       // 9 sequential classes
+    if (state.scheme === 'classes' && f.classes) return classColors(f)[classIdx(Math.abs(v))];
     let t;
-    if (P.div) { const m = Math.max(Math.abs(f.min), Math.abs(f.max)) || 1; t = (v / m + 1) / 2; }   // symmetric about zero
+    if (P.direct && f.mode !== 'mixed') t = f.cmax > f.cmin ? (v - f.cmin) / (f.cmax - f.cmin) : 1;   // value-direct: warm = high
+    else if (P.div || P.direct) { const m = Math.max(Math.abs(f.min), Math.abs(f.max)) || 1; t = (v / m + 1) / 2; }   // symmetric about zero
     else if (f.mode === 'neg') t = f.max > f.min ? (f.max - v) / (f.max - f.min) : 1;               // darkest = largest loss / earlier shift
     else t = f.cmax > f.cmin ? (v - f.cmin) / (f.cmax - f.cmin) : 1;                                 // darkest = largest value
     return P.rgb[Math.min(n - 1, Math.max(0, Math.floor(t * n)))];
@@ -464,23 +487,100 @@
     }
   }
 
-  // ------------------------------------------------------------------ cities (list from the notebook)
-  const CITIES = {
-    'Boston, MA': [42.3601, -71.0589], 'Marquette, MI': [46.5537, -87.3885], 'Dallas, TX': [32.7767, -96.7970],
-    'Denver, CO': [39.7424, -104.9914], 'Seattle, WA': [47.6062, -122.3321], 'Miami, FL': [25.7599, -80.1926],
-    'San Diego, CA': [32.7166, -117.1614], 'Raleigh, NC': [35.7802, -78.6374], 'Springfield, IL': [39.7824, -89.6564],
-    'Minot, ND': [48.2384, -101.2911], 'Boise, ID': [43.6197, -116.2032], 'Caribou, ME': [46.8641, -67.9979],
-  };
-  function drawCities() {
-    cityGroup.clearLayers();
-    if (!state.cities || !field) return;
-    for (const [name, [lat, lon]] of Object.entries(CITIES)) {
-      const v = valueAt(lat, lon);
-      if (v !== v) continue;
-      const txt = field.unit === 'clock' ? fmtClock12(v) : field.unit === 'h' ? `${v.toFixed(1)} hours` : `${Math.round(v)} min`;
-      L.circleMarker([lat, lon], { radius: 4, color: '#fff', weight: 2, fillColor: '#000', fillOpacity: 1, interactive: false, pane: 'citiesPane' }).addTo(cityGroup);
-      L.marker([lat, lon], { interactive: false, keyboard: false, pane: 'citiesPane',
-        icon: L.divIcon({ className: 'city', iconSize: [0, 0], html: `<span>${name}<br>${txt}</span>` }) }).addTo(cityGroup);
+  // ------------------------------------------------------------------ cities & towns (GeoNames, zoom-dependent)
+  let places = null, placesCanvas = null, placesDrawn = [];
+  async function loadPlaces() {
+    const d = JSON.parse(new TextDecoder().decode(await fetchGz('data/places.json.gz'))).p, n = d.length;
+    places = { n, name: new Array(n), reg: new Array(n), lat: new Float32Array(n), lon: new Float32Array(n),
+               pop: new Float64Array(n), X: new Float64Array(n), Y: new Float64Array(n) };
+    for (let i = 0; i < n; i++) {
+      const r = d[i]; places.name[i] = r[0]; places.lat[i] = r[1]; places.lon[i] = r[2]; places.pop[i] = r[3]; places.reg[i] = r[4];
+      const pt = LCC.project({ lat: r[1], lng: r[2] }); places.X[i] = pt.x; places.Y[i] = pt.y;
+    }
+    drawPlaces();
+  }
+  const popThreshold = (z) => Math.max(1000, 1e6 * Math.pow(4, 1.2 - z));     // minimum population shown at zoom z
+  function valueText(v) {
+    if (v !== v) return '';
+    if (field.unit === 'clock') return fmtClock12(v);
+    if (field.unit === 'h') return `${v.toFixed(1)} h`;
+    return `${Math.round(v)} min`;
+  }
+  function drawPlaces() {
+    if (!placesCanvas) return;
+    const size = map.getSize(), dpr = window.devicePixelRatio || 1;
+    placesCanvas.width = size.x * dpr; placesCanvas.height = size.y * dpr;
+    placesCanvas.style.width = size.x + 'px'; placesCanvas.style.height = size.y + 'px';
+    L.DomUtil.setPosition(placesCanvas, map.containerPointToLayerPoint([0, 0]));
+    placesDrawn = [];
+    if (!places || !state.places) return;
+    const ctx = placesCanvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.textBaseline = 'alphabetic'; ctx.lineJoin = 'round';
+    const z = map.getZoom(), thr = popThreshold(z), o = map.project(map.containerPointToLatLng([0, 0]), z), sc = Math.pow(2, z) / RES0;
+    const hash = new Map(), CELL = 64;
+    const free = (b) => {
+      for (let cx = Math.floor(b[0] / CELL); cx <= Math.floor(b[2] / CELL); cx++) for (let cy = Math.floor(b[1] / CELL); cy <= Math.floor(b[3] / CELL); cy++) {
+        const l = hash.get(cx * 100003 + cy); if (l) for (const q of l) if (b[0] < q[2] && b[2] > q[0] && b[1] < q[3] && b[3] > q[1]) return false;
+      }
+      return true;
+    };
+    const mark = (b) => {
+      for (let cx = Math.floor(b[0] / CELL); cx <= Math.floor(b[2] / CELL); cx++) for (let cy = Math.floor(b[1] / CELL); cy <= Math.floor(b[3] / CELL); cy++) {
+        const k = cx * 100003 + cy, l = hash.get(k); if (l) l.push(b); else hash.set(k, [b]);
+      }
+    };
+    let count = 0;
+    for (let i = 0; i < places.n && count < 700; i++) {
+      if (places.pop[i] < thr) break;                                     // sorted by population, largest first
+      const px = places.X[i] * sc - o.x, py = -places.Y[i] * sc - o.y;
+      if (px < -20 || py < -20 || px > size.x + 20 || py > size.y + 20) continue;
+      const big = places.pop[i] >= 1e6, name = places.name[i];
+      ctx.font = `${big ? '600 13px' : '12px'} system-ui, -apple-system, "Segoe UI", sans-serif`;
+      let sub = '';
+      if (state.placeVals && field) sub = valueText(valueAt(places.lat[i], places.lon[i]));
+      const w = Math.max(ctx.measureText(name).width, sub ? ctx.measureText(sub).width : 0), h = sub ? 27 : 14;
+      const box = [px - 4, py - 9, px + 9 + w, py - 9 + h];
+      if (!free(box)) continue;
+      mark(box); count++;
+      const r = big ? 4 : places.pop[i] >= 1e5 ? 3.4 : 2.6;
+      ctx.beginPath(); ctx.arc(px, py, r, 0, 6.2832); ctx.fillStyle = '#111'; ctx.fill();
+      ctx.lineWidth = 1.5; ctx.strokeStyle = '#fff'; ctx.stroke();
+      ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.strokeText(name, px + 7, py + 4);
+      ctx.fillStyle = '#111'; ctx.fillText(name, px + 7, py + 4);
+      if (sub) {
+        ctx.font = '600 11px system-ui, sans-serif';
+        ctx.strokeText(sub, px + 7, py + 16); ctx.fillStyle = '#7a1f00'; ctx.fillText(sub, px + 7, py + 16);
+      }
+      placesDrawn.push({ i, x: px, y: py });
+    }
+  }
+  function nearestPlace(pt, maxPx = 12) {
+    let best = null, bd = maxPx * maxPx;
+    for (const d of placesDrawn) { const dd = (d.x - pt.x) * (d.x - pt.x) + (d.y - pt.y) * (d.y - pt.y); if (dd < bd) { bd = dd; best = d; } }
+    return best;
+  }
+
+  // ------------------------------------------------------------------ time-zone boundary lines
+  let tzPairs = [];
+  async function loadTzLines() {
+    const d = JSON.parse(new TextDecoder().decode(await fetchGz('data/tzlines.json.gz'))).pairs;
+    tzPairs = d.map(([a, b, lines]) => {
+      const ll = lines.map((flat) => { const o = []; for (let k = 0; k < flat.length; k += 2) o.push([flat[k], flat[k + 1]]); return o; });
+      return { a, b,
+        halo: L.polyline(ll, { pane: 'tzPane', color: '#fff', weight: 4.8, opacity: 0.75, interactive: false, smoothFactor: 0.6, fill: false }),
+        main: L.polyline(ll, { pane: 'tzPane', color: '#4b1c8f', weight: 2.2, opacity: 0.95, interactive: false, smoothFactor: 0.6, fill: false }) };
+    });
+    updateTzLines();
+  }
+  function updateTzLines() {              // draw boundaries only where clocks actually differ on the selected date(s)
+    tzGroup.clearLayers();
+    if (!state.tzLines || !tzPairs.length) return;
+    const dates = state.mode === 'day' ? [state.day] : [state.a, state.b], offs = dates.map(zoneOffsetsFor);
+    for (const p of tzPairs) {
+      const n = offs.filter((o) => o[p.a] !== o[p.b]).length;
+      if (!n) continue;
+      p.main.setStyle({ dashArray: n < dates.length ? '6 5' : null });
+      p.halo.addTo(tzGroup); p.main.addTo(tzGroup);
     }
   }
 
@@ -551,7 +651,7 @@
     const f = field, warm = $('legWarm'), dark = $('legDark');
     const useClasses = state.scheme === 'classes' && f.classes;
     if (useClasses) {
-      const rgb = f.pal.rgb, n = rgb.length;
+      const rgb = classColors(f), n = rgb.length;
       $('bar').style.background = `linear-gradient(to right, ${rgb.map((c, i) =>
         `rgb(${c[0]},${c[1]},${c[2]}) ${(i / n * 100).toFixed(2)}% ${((i + 1) / n * 100).toFixed(2)}%`).join(',')})`;
       $('ticks').innerHTML = CLASS_EDGES.map((e, i) => `<span style="left:${((i + 1) / n * 100).toFixed(2)}%">${e}</span>`).join('');
@@ -569,7 +669,15 @@
       const ticks = [lo, hi]; if (lo < 0 && hi > 0 && f.unit !== 'clock') ticks.splice(1, 0, 0);
       $('ticks').innerHTML = ticks.map((v) => `<span style="left:${hi > lo ? ((v - lo) / (hi - lo) * 100) : 0}%">${fmt(v)}</span>`).join('');
       const mixed = f.mode === 'mixed';
-      if (f.kind === 'daylight') {
+      if (f.pal.direct) {
+        const T = {
+          daylight: mixed ? ['Warm = daylight gained \u00b7 Cool = daylight lost', ''] : f.mode === 'pos' ? ['Warmer = most daylight gained', 'Cooler = least daylight gained'] : ['Warmer = least daylight lost', 'Cooler = most daylight lost'],
+          length: ['Warmer = longer days', 'Cooler = shorter days'],
+          srise: ['Warmer = later sunrise', 'Cooler = earlier sunrise'],
+          sset: ['Warmer = later sunset', 'Cooler = earlier sunset'],
+        }[f.kind] || [mixed ? 'Warm = later \u00b7 Cool = earlier' : 'Warmer = later (or smaller advance)', mixed ? '' : 'Cooler = earlier'];
+        warm.textContent = T[0]; dark.textContent = T[1];
+      } else if (f.kind === 'daylight') {
         warm.textContent = mixed ? 'Brown = daylight lost · Teal = daylight gained' : `Lighter = least daylight ${f.mode === 'pos' ? 'gained' : 'lost'}`;
         dark.textContent = mixed ? '' : `Darker = most daylight ${f.mode === 'pos' ? 'gained' : 'lost'}`;
       } else if (f.kind === 'length') { warm.textContent = 'Lighter = shorter days'; dark.textContent = 'Darker = longer days'; }
@@ -590,7 +698,8 @@
     const notes = [];
     if (night) notes.push(`<span class="sw" style="background:#d9d9d9"></span>Sun stays down ${when}`);
     if (up) notes.push(`<span class="sw" style="background:#fff"></span>Sun stays up ${when}`);
-    notes.push(`<span class="cb">ColorBrewer ${f.pal.name}</span>`);
+    if (state.tzLines) notes.push(state.mode === 'day' ? '<span class="tzk"></span>Time-zone boundary' : '<span class="tzk"></span>Zone boundary (dashed = DST difference on one date)');
+    notes.push(`<span class="cb">${f.pal.label}</span>`);
     $('legNote').innerHTML = notes.join(' &nbsp; ');
   }
 
@@ -611,42 +720,91 @@
     const noon = nominalNoonMs(dateStr, lon);
     return { kind: 'N', rise: noon + r * UNIT * 60000, set: noon + s * UNIT * 60000, len: (s - r) * UNIT / 60 };
   }
-  const fmtClock = (ms, zone) => new Intl.DateTimeFormat('en-US', { timeZone: zone, hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(ms);
+  const fmtCache = new Map();
+  const fmtClock = (ms, zone) => {
+    let f = fmtCache.get(zone);
+    if (!f) { f = new Intl.DateTimeFormat('en-US', { timeZone: zone, hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }); fmtCache.set(zone, f); }
+    return f.format(ms);
+  };
+  const nowCache = new Map();
+  function nowIn(zone) {                   // "Fri 3:41 PM EST" right now in that zone, plus its UTC offset
+    let f = nowCache.get(zone);
+    if (!f) { f = new Intl.DateTimeFormat('en-US', { timeZone: zone, weekday: 'short', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }); nowCache.set(zone, f); }
+    const t = Date.now(), off = zoneOffsetMin(zone, t), a = Math.abs(off);
+    return { text: f.format(t), utc: `UTC${off < 0 ? '\u2212' : '+'}${pad(Math.floor(a / 60))}:${pad(a % 60)}` };
+  }
   const clockMin = (ms, zone) => (((ms + zoneOffsetMin(zone, ms) * 60000) / 60000) % 1440 + 1440) % 1440;
   const fmtDur = (h) => { const m = Math.round(h * 60); return `${Math.floor(m / 60)}h ${pad(m % 60)}m`; };
   const fmtDelta = (min) => { const s = min < 0 ? '−' : '+', a = Math.round(Math.abs(min)); return a >= 60 ? `${s}${Math.floor(a / 60)}h ${pad(a % 60)}m` : `${s}${a} min`; };
   const shortDate = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }); };
 
-  function showPopup(e) {
-    if (!dayA || !dayB) return;
-    const lat = e.latlng.lat, lon = wrapLon(e.latlng.lng), zi = tzCell(lat, lon);
-    if (zi < 0 || lat > DOM.latN || lat < DOM.latS) {
-      L.popup().setLatLng(e.latlng).setContent(`Outside the gridded domain (${DOM.latS}°N–${DOM.latN}°N, ${-DOM.lonW}°W–${-DOM.lonE}°W).`).openOn(map);
-      return;
-    }
-    const zone = zones[zi];
-    const dateA = state.mode === 'day' ? state.day : state.a;
-    const ea = dayEvents(dayA, dateA, lat, lon), eb = dayEvents(dayB, state.b, lat, lon);
+  const LAYER_NAMES = { daylight: 'Daylight gained / lost', rise: 'Sunrise clock-time shift', set: 'Sunset clock-time shift',
+                        srise: 'Sunrise time', sset: 'Sunset time', length: 'Length of day' };
+  function fmtLayerValue(v) {
+    if (v !== v) return 'no value (Sun stays up/down)';
+    if (field.unit === 'clock') return fmtClock12(v);
+    if (field.unit === 'h') return field.kind === 'length' ? fmtDur(v) : fmtDelta(v * 60);
+    return fmtDelta(v);
+  }
+  function describe(lat, lon) {            // everything shown in the popup / hover tooltip for a point
     const hemi = `${Math.abs(lat).toFixed(2)}°${lat >= 0 ? 'N' : 'S'}, ${Math.abs(lon).toFixed(2)}°${lon >= 0 ? 'E' : 'W'}`;
+    const zi = tzCell(lat, lon);
+    if (zi < 0 || lat > DOM.latN || lat < DOM.latS) return { hemi, outside: true };
+    const zone = zones[zi], day = state.mode === 'day';
+    const ea = dayEvents(dayA, day ? state.day : state.a, lat, lon), eb = dayEvents(dayB, day ? state.day : state.b, lat, lon);
     const cell = (ev, k) => (ev.kind === 'N' ? fmtClock(ev[k], zone) : ev.kind === 'PD' ? 'Sun up all day' : 'Sun down all day');
     const dlt = (k) => {
       if (ea.kind !== 'N' || eb.kind !== 'N') return '—';
       let d = clockMin(eb[k], zone) - clockMin(ea[k], zone); if (d > 720) d -= 1440; if (d < -720) d += 1440;
       return fmtDelta(d);
     };
-    const html = state.mode === 'day' ? `<b>${hemi}</b> <span class="tzn">${zone.replace(/_/g, ' ')}</span>
-      <table><tr><th></th><th>${shortDate(state.day)}</th></tr>
-      <tr><td>Sunrise</td><td>${cell(ea, 'rise')}</td></tr>
-      <tr><td>Sunset</td><td>${cell(ea, 'set')}</td></tr>
-      <tr><td>Daylight</td><td>${fmtDur(ea.len)}</td></tr></table>
-      <div class="note">Local clock time in this zone (its DST rules applied).</div>` : `<b>${hemi}</b> <span class="tzn">${zone.replace(/_/g, ' ')}</span>
-      <table><tr><th></th><th>${shortDate(state.a)}</th><th>${shortDate(state.b)}</th><th>Change</th></tr>
-      <tr><td>Sunrise</td><td>${cell(ea, 'rise')}</td><td>${cell(eb, 'rise')}</td><td>${dlt('rise')}</td></tr>
-      <tr><td>Sunset</td><td>${cell(ea, 'set')}</td><td>${cell(eb, 'set')}</td><td>${dlt('set')}</td></tr>
-      <tr><td>Daylight</td><td>${fmtDur(ea.len)}</td><td>${fmtDur(eb.len)}</td><td>${fmtDelta((eb.len - ea.len) * 60)}</td></tr></table>
-      <div class="note">Sunrise/sunset shown in local clock time (this zone's DST rules applied); change = clock-time difference.
+    return { hemi, zone, day, ea, eb, cell, dlt, value: valueAt(lat, lon) };
+  }
+  function infoHTML(d, compact, place) {
+    const head = place ? `<b>${place.name}</b>, ${place.reg} <span class="tzn">pop. ${place.pop.toLocaleString('en-US')}</span><div class="tzn">${d.hemi}</div>` : `<b>${d.hemi}</b>`;
+    if (d.outside) return `${head}<div class="note">Outside the gridded domain (${DOM.latS}°N–${DOM.latN}°N, ${-DOM.lonW}°W–${-DOM.lonE}°W): no sun data or time-zone info here.</div>`;
+    const nz = nowIn(d.zone), { ea, eb, cell, dlt } = d;
+    const zoneLine = `<div class="zone"><b>${d.zone.replace(/_/g, ' ')}</b> · ${nz.utc}<br>Now: ${nz.text}</div>`;
+    const lay = `<div class="lay">${LAYER_NAMES[state.layer]}: <b>${fmtLayerValue(d.value)}</b></div>`;
+    const table = d.day
+      ? `<table><tr><th></th><th>${shortDate(state.day)}</th></tr>
+         <tr><td>Sunrise</td><td>${cell(ea, 'rise')}</td></tr><tr><td>Sunset</td><td>${cell(ea, 'set')}</td></tr>
+         <tr><td>Daylight</td><td>${fmtDur(ea.len)}</td></tr></table>`
+      : `<table><tr><th></th><th>${shortDate(state.a)}</th><th>${shortDate(state.b)}</th><th>Change</th></tr>
+         <tr><td>Sunrise</td><td>${cell(ea, 'rise')}</td><td>${cell(eb, 'rise')}</td><td>${dlt('rise')}</td></tr>
+         <tr><td>Sunset</td><td>${cell(ea, 'set')}</td><td>${cell(eb, 'set')}</td><td>${dlt('set')}</td></tr>
+         <tr><td>Daylight</td><td>${fmtDur(ea.len)}</td><td>${fmtDur(eb.len)}</td><td>${fmtDelta((eb.len - ea.len) * 60)}</td></tr></table>`;
+    const note = compact ? '' : `<div class="note">Sunrise/sunset are local clock times (this zone's DST rules applied)${d.day ? '' : '; change = clock-time difference'}.
       Daylight length does not depend on the clock.</div>`;
-    L.popup({ maxWidth: 360 }).setLatLng(e.latlng).setContent(html).openOn(map);
+    return `${head}${zoneLine}${lay}${table}${note}`;
+  }
+  const placeAt = (pt) => { const n = nearestPlace(pt, 14); return n ? { name: places.name[n.i], reg: places.reg[n.i], pop: places.pop[n.i] } : null; };
+
+  function showPopup(e) {
+    if (!dayA || !dayB) return;
+    const lat = e.latlng.lat, lon = wrapLon(e.latlng.lng);
+    L.popup({ maxWidth: 380 }).setLatLng(e.latlng).setContent(infoHTML(describe(lat, lon), false, placeAt(e.containerPoint))).openOn(map);
+  }
+
+  // ------------------------------------------------------------------ hover tooltip
+  let tipRaf = 0, tipEvt = null;
+  function hideTip() { $('tip').classList.remove('show'); }
+  function moveTip(e) {
+    if (!state.hover || !dayA || !dayB || (e.originalEvent && e.originalEvent.pointerType === 'touch')) return;
+    tipEvt = e;
+    if (tipRaf) return;
+    tipRaf = requestAnimationFrame(() => {
+      tipRaf = 0;
+      const ev = tipEvt, tip = $('tip');
+      const lat = ev.latlng.lat, lon = wrapLon(ev.latlng.lng);
+      tip.innerHTML = infoHTML(describe(lat, lon), true, placeAt(ev.containerPoint));
+      tip.classList.add('show');
+      const W = window.innerWidth, H = window.innerHeight, w = tip.offsetWidth, h = tip.offsetHeight;
+      let x = ev.containerPoint.x + 18, y = ev.containerPoint.y + 18;
+      if (x + w > W - 8) x = ev.containerPoint.x - w - 14;
+      if (y + h > H - 8) y = Math.max(8, H - h - 8);
+      tip.style.transform = `translate(${Math.max(8, x)}px, ${Math.max(8, y)}px)`;
+    });
   }
 
   // ------------------------------------------------------------------ orchestration
@@ -660,7 +818,7 @@
       else [a, b] = await Promise.all([loadDay(state.a), loadDay(state.b)]);
       if (my !== refreshToken) return;
       dayA = a; dayB = b;
-      buildField(); updateLegend(); fieldLayer.redraw(); drawContours(); drawCities(); updateStatsAndTitle();
+      buildField(); updateLegend(); fieldLayer.redraw(); drawContours(); drawPlaces(); updateTzLines(); updateStatsAndTitle();
       const ap = [a, b].find((d) => d.ref.approx);
       if (ap) toast(`Solar data for ${ap.ref.y} has not been generated; using ${ap.ref.dy} (differences are small).`, false, 6000);
       else $('status').className = '';
@@ -728,7 +886,7 @@
     clearTimeout(hashTimer);
     hashTimer = setTimeout(() => {
       const c = map.getCenter();
-      const h = `m=${state.mode}&a=${state.a}&b=${state.b}&d=${state.day}&l=${state.layer}&tz=${state.tz ? 1 : 0}&st=${state.style}&sc=${state.scheme}&v=${c.lat.toFixed(2)},${c.lng.toFixed(2)},${map.getZoom()}`;
+      const h = `m=${state.mode}&a=${state.a}&b=${state.b}&d=${state.day}&l=${state.layer}&tz=${state.tz ? 1 : 0}&st=${state.style}&sc=${state.scheme}&rp=${state.ramp}&pl=${state.places ? 1 : 0}&pv=${state.placeVals ? 1 : 0}&zl=${state.tzLines ? 1 : 0}&ho=${state.hover ? 1 : 0}&v=${c.lat.toFixed(2)},${c.lng.toFixed(2)},${map.getZoom()}`;
       history.replaceState(null, '', '#' + h);
     }, 300);
   }
@@ -746,6 +904,8 @@
     if (p.get('tz') !== null) state.tz = p.get('tz') !== '0';
     if (STYLES[p.get('st')]) state.style = p.get('st');
     if (['bins', 'classes'].includes(p.get('sc'))) state.scheme = p.get('sc');
+    if (['turbo', 'spectral', 'brewer'].includes(p.get('rp'))) state.ramp = p.get('rp');
+    for (const [k, key] of [['pl', 'places'], ['pv', 'placeVals'], ['zl', 'tzLines'], ['ho', 'hover']]) if (p.get(k) !== null) state[key] = p.get(k) === '1';
     if (p.get('v')) { const v = p.get('v').split(',').map(Number); if (v.length === 3 && v.every(isFinite)) view = v; }
     return view;
   }
@@ -834,16 +994,17 @@
 
     const view = readHash();
     map = L.map('map', { crs: LCC_CRS, center: [40, -96], zoom: 1, minZoom: 0, maxZoom: 7, zoomSnap: 0.25, zoomDelta: 0.5, wheelPxPerZoomLevel: 90,
-                         zoomControl: false, preferCanvas: true, attributionControl: true });
+                         zoomControl: false, preferCanvas: true, attributionControl: true, zoomAnimation: false, fadeAnimation: false });
     map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
-    map.attributionControl.addAttribution('Basemap: Natural Earth');
+    map.attributionControl.addAttribution('Basemap: Natural Earth \u00b7 Places: <a href="https://www.geonames.org" target="_blank" rel="noopener">GeoNames</a> (CC BY 4.0)');
     L.control.zoom({ position: 'topright' }).addTo(map);
     L.control.scale({ position: 'topright', imperial: true }).addTo(map);
     const pane = (name, z, ptr = false) => { const p = map.createPane(name); p.style.zIndex = z; if (!ptr) p.style.pointerEvents = 'none'; };
-    pane('landPane', 200); pane('fieldPane', 250); pane('baseLinesPane', 300); pane('linesPane', 420); pane('labelsPane', 450); pane('citiesPane', 460);
+    pane('landPane', 200); pane('fieldPane', 250); pane('baseLinesPane', 300); pane('linesPane', 420); pane('labelsPane', 450); pane('tzPane', 410); pane('placesPane', 470);
     buildBasemap();
     fieldLayer = new FieldLayer({ pane: 'fieldPane', opacity: state.opacity, tileSize: 256, keepBuffer: 2, updateWhenZooming: false, minZoom: 0, maxZoom: 7 }).addTo(map);
-    linesGroup = L.layerGroup().addTo(map); labelGroup = L.layerGroup().addTo(map); cityGroup = L.layerGroup().addTo(map);
+    linesGroup = L.layerGroup().addTo(map); labelGroup = L.layerGroup().addTo(map); tzGroup = L.layerGroup().addTo(map);
+    placesCanvas = L.DomUtil.create('canvas', 'places-canvas', map.getPane('placesPane'));
     if (view) map.setView([view[0], view[1]], view[2], { animate: false }); else fitDomain(false);
 
     // controls
@@ -860,7 +1021,17 @@
     $('useTz').onchange = () => { state.tz = $('useTz').checked; refresh(); };
     $('showLines').onchange = () => { state.lines = $('showLines').checked; drawContours(); };
     $('showLabels').onchange = () => { state.labels = $('showLabels').checked; placeLabels(); };
-    $('showCities').onchange = () => { state.cities = $('showCities').checked; drawCities(); };
+    $('showPlaces').checked = state.places; $('showPlaceVals').checked = state.placeVals; $('showTzLines').checked = state.tzLines; $('showHover').checked = state.hover;
+    $('ramp').value = state.ramp;
+    $('showPlaces').onchange = () => { state.places = $('showPlaces').checked; drawPlaces(); writeHash(); };
+    $('showPlaceVals').onchange = () => { state.placeVals = $('showPlaceVals').checked; drawPlaces(); writeHash(); };
+    $('showTzLines').onchange = () => { state.tzLines = $('showTzLines').checked; updateTzLines(); writeHash(); };
+    $('showHover').onchange = () => { state.hover = $('showHover').checked; if (!state.hover) hideTip(); writeHash(); };
+    $('ramp').onchange = () => {
+      state.ramp = $('ramp').value;
+      if (field) { field.pal = paletteFor(field.kind, field.mode); fieldLayer.redraw(); updateLegend(); }
+      writeHash();
+    };
     $('density').onchange = () => { state.density = +$('density').value; drawContours(); };
     $('opacity').oninput = () => { state.opacity = +$('opacity').value; fieldLayer.setOpacity(state.opacity); };
     $('style').onchange = () => { state.style = $('style').value; applyStyle(); writeHash(); };
@@ -874,14 +1045,18 @@
       (Sun's upper limb, 34′ refraction; centre at −50′) at sea level. These values vary smoothly over hundreds of km, so the map interpolates
       them continuously. Time-zone and DST borders are the only thing that changes at finer scales, so they are rasterised at about 2.5 km
       (${tzNLON} × ${tzNLAT} cells, IANA zones from timezonefinder; your browser supplies the DST rules). The map uses a spherical Lambert Conformal Conic projection
-      (central meridian 96°W, standard parallels 33° and 45°N). Colours are ColorBrewer palettes (sequential for one-signed fields, diverging when a field has both signs), binned into 9 or 11 classes.
+      (central meridian 96°W, standard parallels 33° and 45°N). Colours default to the Turbo rainbow (or ColorBrewer Spectral, or per-product ColorBrewer palettes), binned into 9 or 11 classes. Cities and towns are from GeoNames (CC BY 4.0) and appear by population as you zoom in. Time-zone boundaries are traced from the same ~2.5 km raster and drawn only where clocks differ on the selected date(s).
       Dates in a year that has no grid use the nearest generated year's solar data. Generated ${meta.generated}.`;
 
     applyModeUI(); updateTzHint();
     let moveT; map.on('moveend', () => { clearTimeout(moveT); moveT = setTimeout(() => { placeLabels(); updateStatsAndTitle(); writeHash(); }, 120); });
     map.on('click', showPopup);
+    map.on('mousemove', moveTip); map.on('mouseout', hideTip); map.on('movestart zoomstart', hideTip);
+    map.on('moveend resize', drawPlaces);
     await refresh();
     window.__map = map; window.__ready = true;
+    loadPlaces().catch((e) => console.warn('places', e));
+    loadTzLines().catch((e) => console.warn('tz lines', e));
   }
 
   init().catch((e) => { console.error(e); toast('Failed to start: ' + e.message, true, 0); });

@@ -13,9 +13,16 @@ Pan/zoom map of **daylight hours gained or lost between any two dates**, recreat
   *Sunrise / sunset on one day or solar event* (sunrise time, sunset time, length of day for any date, solstice or equinox).
   Presets cover today → next solstice/equinox, event-to-event spans, ±30 days, and the original plot; the single-day mode has
   Today / Tomorrow / each solstice and equinox. Regions where the Sun stays down (or up) all day are drawn grey (or pale yellow).
-  Colours are **ColorBrewer** palettes only, chosen per product: daylight lost → YlOrBr, gained → YlGnBu, mixed → BrBG (diverging);
+  Colours: default is the **Turbo** rainbow (value-direct: warm = higher). Also available: ColorBrewer Spectral (rainbow) and **ColorBrewer palettes chosen per product**: daylight lost → YlOrBr, gained → YlGnBu, mixed → BrBG (diverging);
   length of day → YlOrRd; sunrise time → PuBu; sunset time → OrRd; clock-time shifts → Oranges / Purples, or PuOr (diverging) when both signs occur.
   Choose binned-to-range classes or fixed hour bands (< 0.75 h … > 3.5 h, with contours on the band edges).
+* **Cities & towns** (about 40,000 GeoNames places: every place ≥ 1,000 people in the North America grid, ≥ 25,000 elsewhere)
+  appear progressively as you zoom in, largest first with overlap avoidance; optionally each shows the map value.
+  Built by `scripts/build_places.js` from the `all-the-cities` npm package (GeoNames, CC BY 4.0).
+* **Time-zone boundaries** (`data/tzlines.json.gz`, built by `scripts/build_tzlines.py` from the 2.5 km raster) are drawn in purple only where
+  clocks actually differ on the selected date(s); dashed = differs on only one of the two dates (a DST effect).
+* **Hover tooltip:** moving the cursor shows the zone, UTC offset and the current local time there, the nearest labelled place,
+  the active layer's value, and sunrise / sunset / daylight for the selected date(s). Click for a pinned popup.
 * The browser draws the filled field, contour lines with labels, a legend and a viewport Max/Min box,
   and shows sunrise/sunset/daylight for both dates when you click anywhere on the map.
 * **Time zones / DST:** daylight *duration* does not depend on clocks, so that layer is unaffected.
@@ -77,3 +84,4 @@ Rise/set are stored as minutes × 100 relative to nominal local mean solar noon
 
 Data compiled and map created by Aaron Perry (aaronperry-dev.github.io). Generated using PyEphem.
 Map library: [Leaflet](https://leafletjs.com) (BSD-2). Basemap: [Natural Earth](https://www.naturalearthdata.com) (public domain).
+Places: [GeoNames](https://www.geonames.org) (CC BY 4.0). Colours: [ColorBrewer](https://colorbrewer2.org) (Cynthia Brewer, Apache-2.0) and the Turbo colormap (Google, Apache-2.0).
