@@ -17,7 +17,7 @@
     a: '2025-08-20', b: '2025-09-22',        // default reproduces the original plot
     day: '',                                 // single-day mode date (defaults to today)
     layer: 'daylight', tz: true, style: 'original', scheme: 'bins', ramp: 'turbo',
-    places: true, placeVals: false, tzLines: true, hover: true,
+    places: true, placeVals: false, tzLines: true, hover: true, ext: true,
     lines: true, labels: true, cities: false, density: 0, opacity: 1,
   };
 
@@ -454,7 +454,7 @@
   // (rotated boxes are tested), and city names are laid out afterwards so they avoid these labels.
   let labelBoxes = [];
   function placeLabels() {
-    labelGroup.clearLayers(); labelBoxes = [];
+    labelGroup.clearLayers(); labelBoxes = extBoxes.slice();
     if (state.lines && state.labels && lineSets.length) {
       const size = map.getSize(), cx = size.x / 2, cy = size.y / 2;
       const panelOpen = !$('panel').classList.contains('hidden');
@@ -506,7 +506,7 @@
       const r = d[i]; places.name[i] = r[0]; places.lat[i] = r[1]; places.lon[i] = r[2]; places.pop[i] = r[3]; places.reg[i] = r[4];
       const pt = LCC.project({ lat: r[1], lng: r[2] > 84 ? r[2] - 360 : r[2] }); places.X[i] = pt.x; places.Y[i] = pt.y;   // cut of the cone is at 84E
     }
-    drawPlaces();
+    if (field) { updateStatsAndTitle(); placeLabels(); } else drawPlaces();
   }
   const popThreshold = (z) => Math.max(1000, 1e6 * Math.pow(4, 1.2 - z));     // minimum population shown at zoom z
   function valueText(v) {
@@ -597,20 +597,94 @@
   // ------------------------------------------------------------------ legend, stats, title
   function viewStats() {
     const f = field, sz = map.getSize();
+    // only the part of the map you can actually see: not under the side panel, title, legend or map buttons
+    const panelOpen = !$('panel').classList.contains('hidden');
+    const X0 = panelOpen ? $('panel').offsetWidth + 16 : 8, X1 = sz.x - 80, Y0 = 76, Y1 = Math.min(sz.y - 140, $('legend').getBoundingClientRect().top - 34);
+    const LA = [], LO = [], VA = [];
     let mn = Infinity, mx = -Infinity;
-    const take = (v) => { if (v === v) { if (v < mn) mn = v; if (v > mx) mx = v; } };
+    const take = (v, lat, lon) => { if (v === v) { if (v < mn) mn = v; if (v > mx) mx = v; LA.push(lat); LO.push(lon); VA.push(v); } };
     for (let i = 0; i < NLAT; i++) {                        // grid nodes that are inside the view
       const lat = LAT0 + i * LATSTEP;
       for (let j = 0; j < NC; j++) {
-        const p = map.latLngToContainerPoint([lat, LON0 + j * LONSTEP]);
-        if (p.x >= 0 && p.x <= sz.x && p.y >= 0 && p.y <= sz.y) take(f.cvals[i * NC + j]);
+        const lon = LON0 + j * LONSTEP, p = map.latLngToContainerPoint([lat, lon]);
+        if (p.x >= X0 && p.x <= X1 && p.y >= Y0 && p.y <= Y1) take(f.cvals[i * NC + j], lat, lon);
       }
     }
     for (let iy = 0; iy < 36; iy++) for (let ix = 0; ix < 56; ix++) {   // plus a pixel sample for deep zooms
-      const ll = map.containerPointToLatLng([(ix + 0.5) / 56 * sz.x, (iy + 0.5) / 36 * sz.y]);
-      take(valueAt(ll.lat, ll.lng));
+      const ll = map.containerPointToLatLng([X0 + (ix + 0.5) / 56 * (X1 - X0), Y0 + (iy + 0.5) / 36 * (Y1 - Y0)]);
+      take(valueAt(ll.lat, ll.lng), ll.lat, ll.lng);
     }
-    return { mn, mx };
+    // where are the extremes?  Among near-ties pick the sample closest to the middle of the view
+    const tol = f.unit === 'clock' ? 0.5 : f.unit === 'h' ? 0.005 : 0.05, mid = map.getCenter();
+    const pick = (target) => {
+      let best = -1, bd = Infinity;
+      for (let k = 0; k < VA.length; k++) {
+        if (Math.abs(VA[k] - target) > tol) continue;
+        const d = (LA[k] - mid.lat) ** 2 + (LO[k] - mid.lng) ** 2;
+        if (d < bd) { bd = d; best = k; }
+      }
+      return best < 0 ? null : { lat: LA[best], lon: LO[best], v: VA[best] };
+    };
+    return { mn, mx, lo: isFinite(mn) ? pick(mn) : null, hi: isFinite(mx) ? pick(mx) : null };
+  }
+
+  // ---- red-dot markers at the extremes of the current view, named after the nearest place
+  let extGroup = null, extBoxes = [];
+  function placeNear(lat, lon) {
+    if (!places) return `${Math.abs(lat).toFixed(1)}°${lat >= 0 ? 'N' : 'S'}, ${Math.abs(lon).toFixed(1)}°${lon >= 0 ? 'E' : 'W'}`;
+    const q = LCC.project({ lat, lng: lon > 84 ? lon - 360 : lon });
+    let bi = -1, bd = Infinity, pi = -1, pp = -1;
+    for (let i = 0; i < places.n; i++) {
+      const d = Math.hypot(places.X[i] - q.x, places.Y[i] - q.y);
+      if (d < bd) { bd = d; bi = i; }
+      if (d < 40000 && places.pop[i] > pp) { pp = places.pop[i]; pi = i; }       // prefer the biggest town within 40 km
+    }
+    let i = pi >= 0 ? pi : bi, km = Math.round(Math.hypot(places.X[i] - q.x, places.Y[i] - q.y) / 1000);
+    if (km > 600) {                                                   // far from everything: anchor on a recognisable city instead of a hamlet
+      let bj = -1, dj = Infinity;
+      for (let t = 0; t < places.n; t++) if (places.pop[t] >= 100000) { const d = Math.hypot(places.X[t] - q.x, places.Y[t] - q.y); if (d < dj) { dj = d; bj = t; } }
+      if (bj >= 0) { i = bj; km = Math.round(dj / 1000); }
+    }
+    if (km > 2500) return `${Math.abs(lat).toFixed(1)}°${lat >= 0 ? 'N' : 'S'}, ${Math.abs(lon).toFixed(1)}°${lon >= 0 ? 'E' : 'W'}`;
+    const nm = `${places.name[i]}, ${places.reg[i]}`;
+    if (km <= 40) return nm;
+    if (km <= 150) return `near ${nm}`;
+    const brg = (Math.atan2(q.x - places.X[i], q.y - places.Y[i]) * 180 / Math.PI + 360) % 360;     // bearing from the town to the point
+    const dir = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(brg / 45) % 8];
+    return `${Math.round(km / 10) * 10} km ${dir} of ${nm}`;
+  }
+  function extremeLabels(r) {              // [label for the minimum, label for the maximum]
+    const f = field, k = f.kind, v0 = r.mn, v1 = r.mx;
+    if (f.unit === 'clock') { const w = k === 'srise' ? 'sunrise' : 'sunset'; return [`Earliest ${w}`, `Latest ${w}`]; }
+    if (k === 'length') return ['Shortest day', 'Longest day'];
+    if (k === 'daylight') return [v0 < 0 ? 'Most daylight lost' : 'Least daylight gained', v1 > 0 ? 'Most daylight gained' : 'Least daylight lost'];
+    return [v0 < 0 ? 'Largest earlier shift' : 'Smallest later shift', v1 > 0 ? 'Largest later shift' : 'Smallest earlier shift'];
+  }
+  function extremeValue(v) {
+    if (field.unit === 'clock') return fmtClock12(v);
+    if (field.kind === 'length') return fmtDur(v);
+    return field.kind === 'daylight' ? fmtDelta(v * 60) : fmtDelta(v);
+  }
+  function drawExtremes(r) {
+    if (!extGroup) return;
+    extGroup.clearLayers(); extBoxes = [];
+    if (!state.ext || !r || !r.lo || !r.hi) return;
+    const size = map.getSize(), panelOpen = !$('panel').classList.contains('hidden'), left = panelOpen ? $('panel').offsetWidth + 20 : 10;
+    const names = extremeLabels(r);
+    const items = [[names[0], r.lo], [names[1], r.hi]];
+    if (Math.abs(r.mx - r.mn) < 1e-9) items.pop();                         // flat field: a single dot is enough
+    for (const [label, e] of items) {
+      const place = placeNear(e.lat, e.lon), val = extremeValue(e.v), p = map.latLngToContainerPoint([e.lat, e.lon]);
+      const w = Math.max(label.length, place.length, val.length) * 6.4 + 16, h = 46;
+      const side = (p.x + 12 + w > size.x - 70 || (p.x + 12 < left && false)) ? 'l' : 'r';
+      const bx = side === 'r' ? p.x + 12 : p.x - 12 - w;
+      extBoxes.push([bx - 4, p.y - h / 2 - 4, bx + w + 4, p.y + h / 2 + 4]);
+      L.marker([e.lat, e.lon], {
+        interactive: false, keyboard: false, pane: 'extPane',
+        icon: L.divIcon({ className: 'extmk', iconSize: [0, 0],
+          html: `<i class="dot"></i><div class="lbl ${side}"><span class="k">${label}</span><b>${place}</b><b class="t">${val}</b></div>` }),
+      }).addTo(extGroup);
+    }
   }
 
   const EVENT_NAMES = { 'March Equinox': 'Vernal Equinox', 'June Solstice': 'Summer Solstice',
@@ -630,7 +704,8 @@
 
   function updateStatsAndTitle() {
     if (!field) return;
-    const { mn, mx } = viewStats();
+    const R = viewStats(), { mn, mx } = R;
+    drawExtremes(R);
     const clock = field.unit === 'clock';
     if (clock) {
       const f = (x) => (isFinite(x) ? fmtClock12(x) : 'n/a');
@@ -861,7 +936,7 @@
       else [a, b] = await Promise.all([loadDay(state.a), loadDay(state.b)]);
       if (my !== refreshToken) return;
       dayA = a; dayB = b;
-      buildField(); updateLegend(); fieldLayer.redraw(); drawContours(); drawPlaces(); updateTzLines(); updateStatsAndTitle();
+      buildField(); updateLegend(); fieldLayer.redraw(); updateStatsAndTitle(); drawContours(); drawPlaces(); updateTzLines();
       const ap = [a, b].find((d) => d.ref.approx);
       if (ap) toast(`Solar data for ${ap.ref.y} has not been generated; using ${ap.ref.dy} (differences are small).`, false, 6000);
       else $('status').className = '';
@@ -929,7 +1004,7 @@
     clearTimeout(hashTimer);
     hashTimer = setTimeout(() => {
       const c = map.getCenter();
-      const h = `m=${state.mode}&a=${state.a}&b=${state.b}&d=${state.day}&l=${state.layer}&tz=${state.tz ? 1 : 0}&st=${state.style}&sc=${state.scheme}&rp=${state.ramp}&pl=${state.places ? 1 : 0}&pv=${state.placeVals ? 1 : 0}&zl=${state.tzLines ? 1 : 0}&ho=${state.hover ? 1 : 0}&v=${c.lat.toFixed(2)},${c.lng.toFixed(2)},${map.getZoom()}`;
+      const h = `m=${state.mode}&a=${state.a}&b=${state.b}&d=${state.day}&l=${state.layer}&tz=${state.tz ? 1 : 0}&st=${state.style}&sc=${state.scheme}&rp=${state.ramp}&pl=${state.places ? 1 : 0}&pv=${state.placeVals ? 1 : 0}&zl=${state.tzLines ? 1 : 0}&ho=${state.hover ? 1 : 0}&ex=${state.ext ? 1 : 0}&v=${c.lat.toFixed(2)},${c.lng.toFixed(2)},${map.getZoom()}`;
       history.replaceState(null, '', '#' + h);
     }, 300);
   }
@@ -948,7 +1023,7 @@
     if (STYLES[p.get('st')]) state.style = p.get('st');
     if (['bins', 'classes'].includes(p.get('sc'))) state.scheme = p.get('sc');
     if (['turbo', 'spectral', 'brewer'].includes(p.get('rp'))) state.ramp = p.get('rp');
-    for (const [k, key] of [['pl', 'places'], ['pv', 'placeVals'], ['zl', 'tzLines'], ['ho', 'hover']]) if (p.get(k) !== null) state[key] = p.get(k) === '1';
+    for (const [k, key] of [['pl', 'places'], ['pv', 'placeVals'], ['zl', 'tzLines'], ['ho', 'hover'], ['ex', 'ext']]) if (p.get(k) !== null) state[key] = p.get(k) === '1';
     if (p.get('v')) { const v = p.get('v').split(',').map(Number); if (v.length === 3 && v.every(isFinite)) view = v; }
     return view;
   }
@@ -1043,10 +1118,10 @@
     L.control.zoom({ position: 'topright' }).addTo(map);
     L.control.scale({ position: 'topright', imperial: true }).addTo(map);
     const pane = (name, z, ptr = false) => { const p = map.createPane(name); p.style.zIndex = z; if (!ptr) p.style.pointerEvents = 'none'; };
-    pane('landPane', 200); pane('fieldPane', 250); pane('baseLinesPane', 300); pane('linesPane', 420); pane('labelsPane', 450); pane('tzPane', 410); pane('placesPane', 470);
+    pane('landPane', 200); pane('fieldPane', 250); pane('baseLinesPane', 300); pane('linesPane', 420); pane('labelsPane', 450); pane('tzPane', 410); pane('placesPane', 470); pane('extPane', 480);
     buildBasemap();
     fieldLayer = new FieldLayer({ pane: 'fieldPane', opacity: state.opacity, tileSize: 256, keepBuffer: 2, updateWhenZooming: false, minZoom: 0, maxZoom: 7 }).addTo(map);
-    linesGroup = L.layerGroup().addTo(map); labelGroup = L.layerGroup().addTo(map); tzGroup = L.layerGroup().addTo(map);
+    linesGroup = L.layerGroup().addTo(map); labelGroup = L.layerGroup().addTo(map); extGroup = L.layerGroup().addTo(map); tzGroup = L.layerGroup().addTo(map);
     placesCanvas = L.DomUtil.create('canvas', 'places-canvas', map.getPane('placesPane'));
     if (view) map.setView([view[0], view[1]], view[2], { animate: false }); else fitDomain(false);
 
@@ -1064,11 +1139,12 @@
     $('useTz').onchange = () => { state.tz = $('useTz').checked; refresh(); };
     $('showLines').onchange = () => { state.lines = $('showLines').checked; drawContours(); };
     $('showLabels').onchange = () => { state.labels = $('showLabels').checked; placeLabels(); };
-    $('showPlaces').checked = state.places; $('showPlaceVals').checked = state.placeVals; $('showTzLines').checked = state.tzLines; $('showHover').checked = state.hover;
+    $('showPlaces').checked = state.places; $('showPlaceVals').checked = state.placeVals; $('showTzLines').checked = state.tzLines; $('showHover').checked = state.hover; $('showExt').checked = state.ext;
     $('ramp').value = state.ramp;
     $('showPlaces').onchange = () => { state.places = $('showPlaces').checked; drawPlaces(); writeHash(); };
     $('showPlaceVals').onchange = () => { state.placeVals = $('showPlaceVals').checked; drawPlaces(); writeHash(); };
     $('showTzLines').onchange = () => { state.tzLines = $('showTzLines').checked; updateTzLines(); writeHash(); };
+    $('showExt').onchange = () => { state.ext = $('showExt').checked; updateStatsAndTitle(); placeLabels(); writeHash(); };
     $('showHover').onchange = () => { state.hover = $('showHover').checked; if (!state.hover) hideTip(); writeHash(); };
     $('ramp').onchange = () => {
       state.ramp = $('ramp').value;
@@ -1092,7 +1168,7 @@
       Dates in a year that has no grid use the nearest generated year's solar data. Generated ${meta.generated}.`;
 
     applyModeUI(); updateTzHint();
-    let moveT; map.on('moveend resize', () => { clearTimeout(moveT); moveT = setTimeout(() => { placeLabels(); updateStatsAndTitle(); writeHash(); }, 120); });
+    let moveT; map.on('moveend resize', () => { clearTimeout(moveT); moveT = setTimeout(() => { updateStatsAndTitle(); placeLabels(); writeHash(); }, 120); });
     map.on('click', showPopup);
     map.on('mousemove', moveTip); map.on('mouseout', hideTip); map.on('movestart zoomstart', hideTip);
     map.on('zoomstart', () => { if (placesCanvas) placesCanvas.style.visibility = 'hidden'; });

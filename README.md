@@ -85,3 +85,7 @@ Rise/set are stored as minutes × 100 relative to nominal local mean solar noon
 Data compiled and map created by Aaron Perry (aaronperry-dev.github.io). Generated using PyEphem.
 Map library: [Leaflet](https://leafletjs.com) (BSD-2). Basemap: [Natural Earth](https://www.naturalearthdata.com) (public domain).
 Places: [GeoNames](https://www.geonames.org) (CC BY 4.0). Colours: [ColorBrewer](https://colorbrewer2.org) (Cynthia Brewer, Apache-2.0) and the Turbo colormap (Google, Apache-2.0).
+
+## Extremes markers
+
+Red dots mark where the visible map area reaches its earliest / latest value (or, for change layers, the largest / smallest change), labelled with the nearest place name and the value. Toggle them under *Map features*. Far from any town the label reads e.g. "850 km N of Paramaribo, SR".
