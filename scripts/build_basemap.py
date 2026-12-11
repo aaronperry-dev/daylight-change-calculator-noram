@@ -17,6 +17,7 @@ import os
 import urllib.request
 
 import shapely
+from shapely import affinity
 from shapely.geometry import box, shape
 
 BASE = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/"
@@ -28,6 +29,9 @@ LAYERS = {
     "borders": "ne_50m_admin_0_boundary_lines_land",
 }
 CLIP = box(-180, -60, 180, 89.9)    # whole world except the far south (a Lambert cone explodes toward the S pole)
+CUT = 84.0                          # antimeridian of the projection (central meridian 96W + 180)
+WEST = box(-180, -60, CUT, 89.9)
+EAST = box(CUT, -60, 180, 89.9)
 SIMPLIFY = 0.02                     # degrees
 SEGMENT = 0.5                       # degrees
 
@@ -57,7 +61,13 @@ def build(kind, gj):
             continue
         g = shapely.simplify(g, SIMPLIFY)
         g = shapely.segmentize(g, SEGMENT)
-        geoms.append(g)
+        # Lambert cone is centred on 96W, so it is cut along 84E: split there and move the eastern part (84E-180E, i.e. Russia's
+        # far east, Asia, the western Aleutians) beside Alaska as longitudes -276..-180.
+        west = g.intersection(WEST)
+        east = affinity.translate(g.intersection(EAST), xoff=-360)
+        for part in (west, east):
+            if not part.is_empty:
+                geoms.append(part)
     polys, lines = [], []
     stack = list(geoms)
     while stack:

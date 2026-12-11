@@ -445,46 +445,55 @@
       for (const set of sets) for (const c of contourChains(set, NR, NC2, lv, LAT0, LATSTEP, DOM.lonW, CSTEP)) chains.push(c);
       if (!chains.length) continue;
       lineSets.push({ lv, chains });
-      L.polyline(chains, { color: '#000', weight: lv === 0 && field.unit !== 'clock' ? 2 : 1.2, opacity: 0.9, interactive: false, smoothFactor: 0.6, pane: 'linesPane' }).addTo(linesGroup);
+      L.polyline(chains, { color: '#000', weight: lv === 0 && field.unit !== 'clock' ? 2 : field.unit === 'clock' ? 0.9 : 1.2, opacity: field.unit === 'clock' ? 0.75 : 0.9, interactive: false, smoothFactor: 0.6, pane: 'linesPane' }).addTo(linesGroup);
     }
     placeLabels();
   }
 
+  // Contour labels: at most 2 per level (spread apart), only on fairly straight stretches, never overlapping each other
+  // (rotated boxes are tested), and city names are laid out afterwards so they avoid these labels.
+  let labelBoxes = [];
   function placeLabels() {
-    labelGroup.clearLayers();
-    if (!state.lines || !state.labels || !lineSets.length) return;
-    const size = map.getSize(), cx = size.x / 2, cy = size.y / 2;
-    const panelOpen = !$('panel').classList.contains('hidden');
-    const x0 = (panelOpen ? $('panel').offsetWidth + 30 : 40), x1 = size.x - 60, y0 = 80, y1 = size.y - 120;
-    const placed = [], perLevel = field.unit === 'clock' ? 5 : 1;
-    for (const { lv, chains } of lineSets) {
-      const text = fmtLevel(lv), w = text.length * 7 + 14, h = 20, cand = [];
-      for (const c of chains) {
-        for (let k = 0; k < c.length; k += 2) {
-          const p = map.latLngToContainerPoint(c[k]);
-          if (p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1) continue;
-          cand.push({ x: p.x, y: p.y, c, k, d: (p.x - cx) * (p.x - cx) + (p.y - cy) * (p.y - cy) });
+    labelGroup.clearLayers(); labelBoxes = [];
+    if (state.lines && state.labels && lineSets.length) {
+      const size = map.getSize(), cx = size.x / 2, cy = size.y / 2;
+      const panelOpen = !$('panel').classList.contains('hidden');
+      const x0 = (panelOpen ? $('panel').offsetWidth + 40 : 40), x1 = size.x - 90, y0 = 90, y1 = size.y - 140;
+      const perLevel = 2, minSep = 300;
+      for (const { lv, chains } of lineSets) {
+        const text = fmtLevel(lv), w = text.length * 6.4 + 12, h = 16, cand = [];
+        for (const c of chains) {
+          if (c.length < 14) continue;
+          for (let k = 6; k < c.length - 6; k += 3) {
+            const p = map.latLngToContainerPoint(c[k]);
+            if (p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1) continue;
+            cand.push({ x: p.x, y: p.y, c, k, d: (p.x - cx) * (p.x - cx) + (p.y - cy) * (p.y - cy) });
+          }
+        }
+        cand.sort((p, q) => p.d - q.d);
+        const mine = [];
+        for (const cd of cand.slice(0, 2500)) {
+          if (mine.length >= perLevel) break;
+          if (mine.some((m) => Math.hypot(m.x - cd.x, m.y - cd.y) < minSep)) continue;
+          const pa = map.latLngToContainerPoint(cd.c[cd.k - 6]), pb = map.latLngToContainerPoint(cd.c[cd.k + 6]);
+          const a1 = Math.atan2(cd.y - pa.y, cd.x - pa.x), a2 = Math.atan2(pb.y - cd.y, pb.x - cd.x);
+          let turn = Math.abs(a2 - a1); if (turn > Math.PI) turn = 2 * Math.PI - turn;
+          if (turn > 0.35) continue;                                              // skip bends
+          let ang = Math.atan2(pb.y - pa.y, pb.x - pa.x) * 180 / Math.PI;
+          if (ang > 90) ang -= 180; if (ang < -90) ang += 180;
+          const r = ang * Math.PI / 180, ew = Math.abs(w * Math.cos(r)) + Math.abs(h * Math.sin(r)), eh = Math.abs(w * Math.sin(r)) + Math.abs(h * Math.cos(r));
+          const box = [cd.x - ew / 2 - 6, cd.y - eh / 2 - 6, cd.x + ew / 2 + 6, cd.y + eh / 2 + 6];
+          if (labelBoxes.some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
+          L.marker(cd.c[cd.k], {
+            interactive: false, keyboard: false, pane: 'labelsPane',
+            icon: L.divIcon({ className: 'clabel', iconSize: [0, 0],
+              html: `<span style="transform:translate(-50%,-50%) rotate(${ang.toFixed(1)}deg)">${text}</span>` }),
+          }).addTo(labelGroup);
+          labelBoxes.push(box); mine.push({ x: cd.x, y: cd.y });
         }
       }
-      cand.sort((p, q) => p.d - q.d);
-      const mine = [];
-      for (const cd of cand.slice(0, 1500)) {
-        if (mine.length >= perLevel) break;
-        if (placed.some((b) => Math.abs(b.x - cd.x) < (b.w + w) / 2 && Math.abs(b.y - cd.y) < (b.h + h) / 2)) continue;
-        if (mine.some((b) => Math.hypot(b.x - cd.x, b.y - cd.y) < 220)) continue;     // spread repeats of the same level
-        const a = cd.c[Math.max(0, cd.k - 3)], b = cd.c[Math.min(cd.c.length - 1, cd.k + 3)];
-        const pa = map.latLngToContainerPoint(a), pb = map.latLngToContainerPoint(b);
-        let ang = Math.atan2(pb.y - pa.y, pb.x - pa.x) * 180 / Math.PI;
-        if (ang > 90) ang -= 180; if (ang < -90) ang += 180;
-        L.marker(cd.c[cd.k], {
-          interactive: false, keyboard: false, pane: 'labelsPane',
-          icon: L.divIcon({ className: 'clabel', iconSize: [0, 0],
-            html: `<span style="transform:translate(-50%,-50%) rotate(${ang.toFixed(1)}deg)">${text}</span>` }),
-        }).addTo(labelGroup);
-        const box = { x: cd.x, y: cd.y, w, h };
-        placed.push(box); mine.push(box);
-      }
     }
+    drawPlaces();
   }
 
   // ------------------------------------------------------------------ cities & towns (GeoNames, zoom-dependent)
@@ -495,7 +504,7 @@
                pop: new Float64Array(n), X: new Float64Array(n), Y: new Float64Array(n) };
     for (let i = 0; i < n; i++) {
       const r = d[i]; places.name[i] = r[0]; places.lat[i] = r[1]; places.lon[i] = r[2]; places.pop[i] = r[3]; places.reg[i] = r[4];
-      const pt = LCC.project({ lat: r[1], lng: r[2] }); places.X[i] = pt.x; places.Y[i] = pt.y;
+      const pt = LCC.project({ lat: r[1], lng: r[2] > 84 ? r[2] - 360 : r[2] }); places.X[i] = pt.x; places.Y[i] = pt.y;   // cut of the cone is at 84E
     }
     drawPlaces();
   }
@@ -510,7 +519,7 @@
     if (!placesCanvas) return;
     const size = map.getSize(), dpr = window.devicePixelRatio || 1;
     placesCanvas.width = size.x * dpr; placesCanvas.height = size.y * dpr;
-    placesCanvas.style.width = size.x + 'px'; placesCanvas.style.height = size.y + 'px';
+    placesCanvas.style.width = size.x + 'px'; placesCanvas.style.height = size.y + 'px'; placesCanvas.style.visibility = 'visible';
     L.DomUtil.setPosition(placesCanvas, map.containerPointToLayerPoint([0, 0]));
     placesDrawn = [];
     if (!places || !state.places) return;
@@ -529,6 +538,7 @@
         const k = cx * 100003 + cy, l = hash.get(k); if (l) l.push(b); else hash.set(k, [b]);
       }
     };
+    for (const lb of labelBoxes) mark(lb);                              // contour labels take priority over city names
     let count = 0;
     for (let i = 0; i < places.n && count < 700; i++) {
       if (places.pop[i] < thr) break;                                     // sorted by population, largest first
@@ -778,6 +788,28 @@
       Daylight length does not depend on the clock.</div>`;
     return `${head}${zoneLine}${lay}${table}${note}`;
   }
+  const shortCache = new Map();
+  const fmtShort = (ms, zone) => {
+    let f = shortCache.get(zone);
+    if (!f) { f = new Intl.DateTimeFormat('en-US', { timeZone: zone, hour: 'numeric', minute: '2-digit' }); shortCache.set(zone, f); }
+    return f.format(ms);
+  };
+  function tipHTML(d, place) {             // deliberately brief: where, which zone / local time, and the one number for the active layer
+    const head = place ? `<b>${place.name}, ${place.reg}</b>` : `<b>${d.hemi}</b>`;
+    if (d.outside) return `${head}<div class="note">Outside the data domain</div>`;
+    const nz = nowIn(d.zone), { ea, eb } = d;
+    const clk = (ev, k) => (ev.kind === 'N' ? fmtShort(ev[k], d.zone) : ev.kind === 'PD' ? 'sun up all day' : 'sun down all day');
+    let line;
+    switch (state.layer) {
+      case 'daylight': line = `Daylight ${fmtDur(ea.len)} \u2192 ${fmtDur(eb.len)} (${fmtDelta((eb.len - ea.len) * 60)})`; break;
+      case 'rise': line = `Sunrise ${clk(ea, 'rise')} \u2192 ${clk(eb, 'rise')} (${d.dlt('rise')})`; break;
+      case 'set': line = `Sunset ${clk(ea, 'set')} \u2192 ${clk(eb, 'set')} (${d.dlt('set')})`; break;
+      case 'srise': line = `Sunrise ${clk(ea, 'rise')}`; break;
+      case 'sset': line = `Sunset ${clk(ea, 'set')}`; break;
+      default: line = `Day length ${fmtDur(ea.len)}`;
+    }
+    return `${head}<div class="zone">${d.zone.replace(/_/g, ' ')} \u00b7 ${nz.utc}<br>Now ${nz.text}</div><div class="lay">${line}</div>`;
+  }
   const placeAt = (pt) => { const n = nearestPlace(pt, 14); return n ? { name: places.name[n.i], reg: places.reg[n.i], pop: places.pop[n.i] } : null; };
 
   function showPopup(e) {
@@ -797,7 +829,7 @@
       tipRaf = 0;
       const ev = tipEvt, tip = $('tip');
       const lat = ev.latlng.lat, lon = wrapLon(ev.latlng.lng);
-      tip.innerHTML = infoHTML(describe(lat, lon), true, placeAt(ev.containerPoint));
+      tip.innerHTML = tipHTML(describe(lat, lon), placeAt(ev.containerPoint));
       tip.classList.add('show');
       const W = window.innerWidth, H = window.innerHeight, w = tip.offsetWidth, h = tip.offsetHeight;
       let x = ev.containerPoint.x + 18, y = ev.containerPoint.y + 18;
@@ -1049,10 +1081,10 @@
       Dates in a year that has no grid use the nearest generated year's solar data. Generated ${meta.generated}.`;
 
     applyModeUI(); updateTzHint();
-    let moveT; map.on('moveend', () => { clearTimeout(moveT); moveT = setTimeout(() => { placeLabels(); updateStatsAndTitle(); writeHash(); }, 120); });
+    let moveT; map.on('moveend resize', () => { clearTimeout(moveT); moveT = setTimeout(() => { placeLabels(); updateStatsAndTitle(); writeHash(); }, 120); });
     map.on('click', showPopup);
     map.on('mousemove', moveTip); map.on('mouseout', hideTip); map.on('movestart zoomstart', hideTip);
-    map.on('moveend resize', drawPlaces);
+    map.on('zoomstart', () => { if (placesCanvas) placesCanvas.style.visibility = 'hidden'; });
     await refresh();
     window.__map = map; window.__ready = true;
     loadPlaces().catch((e) => console.warn('places', e));

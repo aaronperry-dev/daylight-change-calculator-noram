@@ -34,7 +34,7 @@ Pan/zoom map of **daylight hours gained or lost between any two dates**, recreat
 Everything is static: `index.html` + `assets/` + `data/`. Leaflet is vendored in `vendor/`.
 The map uses a **Lambert Conformal Conic** projection like the notebook (central meridian 96°W, standard
 parallels 33°/45°N, spherical), drawn in Leaflet with a custom CRS. The basemap (land, lakes, coastline, state/province
-lines, borders) is a small vector file, `data/basemap.json.gz`, built from Natural Earth 1:50m for the **whole world** (north of 60°S; the sun grid itself is North America only) by
+lines, borders) is a small vector file, `data/basemap.json.gz`, built from Natural Earth 1:50m for the **whole world** (north of 60°S; the sun grid itself is North America only; the Lambert cone is cut at 84°E, so eastern Russia, Asia and the western Aleutians are placed beside Alaska) by
 `scripts/build_basemap.py` (needs `shapely`; the generated file is already committed). Colours are ColorBrewer classes (see above). No external tile servers are used.
 
 ## Deploy
