@@ -88,4 +88,8 @@ Places: [GeoNames](https://www.geonames.org) (CC BY 4.0). Colours: [ColorBrewer]
 
 ## Extremes markers
 
-Red dots mark where the visible map area reaches its earliest / latest value (or, for change layers, the largest / smallest change), labelled with the nearest place name and the value. Toggle them under *Map features*. Far from any town the label reads e.g. "850 km N of Paramaribo, SR".
+Red dots mark where the visible map area reaches its earliest / latest value **over land** (ocean and lakes are excluded, using the basemap polygons; the Earliest/Latest box in the corner is land-only too) (or, for change layers, the largest / smallest change), labelled with the nearest place name and the value. Toggle them under *Map features*. Far from any town the label reads e.g. "850 km N of Paramaribo, SR".
+
+## Image export (300 DPI)
+
+*Export image* in the side panel re-draws the current map (layer, dates, zoom, ramp, basemap style, contours, time-zone lines, towns, red dots, title, legend, credits) straight to a canvas at 300 DPI and downloads a PNG whose metadata says 300 DPI (pHYs chunk). Page sizes: US Letter 3300 x 2550 px, Tabloid 5100 x 3300 px, A4, or the shape of the current view (11 in wide). The current view (minus the side panel) is fitted into the page; text and line widths scale with the page so the layout matches the screen. Everything is vector-drawn or rendered per pixel at full resolution, so nothing is upscaled.

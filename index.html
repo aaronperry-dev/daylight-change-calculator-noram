@@ -104,6 +104,20 @@
       <button id="reset" type="button">Reset view</button>
     </section>
 
+    <section>
+      <h2>Export image</h2>
+      <label class="opt">Page size
+        <select id="expSize">
+          <option value="letter">US Letter, landscape (11 × 8.5 in)</option>
+          <option value="tabloid">Tabloid, landscape (17 × 11 in)</option>
+          <option value="a4">A4, landscape (11.7 × 8.3 in)</option>
+          <option value="view">Shape of the current view (11 in wide)</option>
+        </select>
+      </label>
+      <button id="expBtn" type="button">Export current map as PNG (300 DPI)</button>
+      <p class="hint">Re-draws the map you are looking at (layer, dates, zoom, options) as a print-quality image, e.g. 3300 × 2550 px for Letter. Large pages take a few seconds.</p>
+    </section>
+
     <details>
       <summary>About the data</summary>
       <p class="hint" id="about"></p>
