@@ -451,46 +451,53 @@
   }
 
   // Contour labels: at most 2 per level (spread apart), only on fairly straight stretches, never overlapping each other
-  // (rotated boxes are tested), and city names are laid out afterwards so they avoid these labels.
+  // (rotated boxes are tested).  The layout is shared by the on-screen map and the image export; `u` scales sizes.
+  function layoutContourLabels(proj, u, center, blocked, boxes) {
+    const out = [], perLevel = 2, minSep = 300 * u;
+    for (const { lv, chains } of lineSets) {
+      const text = fmtLevel(lv), w = (text.length * 6.4 + 12) * u, h = 16 * u, cand = [];
+      for (const c of chains) {
+        if (c.length < 14) continue;
+        for (let k = 6; k < c.length - 6; k += 3) {
+          const p = proj(c[k]);
+          if (blocked(p.x, p.y)) continue;
+          cand.push({ x: p.x, y: p.y, c, k, d: (p.x - center.x) * (p.x - center.x) + (p.y - center.y) * (p.y - center.y) });
+        }
+      }
+      cand.sort((p, q) => p.d - q.d);
+      const mine = [];
+      for (const cd of cand.slice(0, 2500)) {
+        if (mine.length >= perLevel) break;
+        if (mine.some((m) => Math.hypot(m.x - cd.x, m.y - cd.y) < minSep)) continue;
+        const pa = proj(cd.c[cd.k - 6]), pb = proj(cd.c[cd.k + 6]);
+        const a1 = Math.atan2(cd.y - pa.y, cd.x - pa.x), a2 = Math.atan2(pb.y - cd.y, pb.x - cd.x);
+        let turn = Math.abs(a2 - a1); if (turn > Math.PI) turn = 2 * Math.PI - turn;
+        if (turn > 0.35) continue;                                              // skip bends
+        let ang = Math.atan2(pb.y - pa.y, pb.x - pa.x) * 180 / Math.PI;
+        if (ang > 90) ang -= 180; if (ang < -90) ang += 180;
+        const r = ang * Math.PI / 180, ew = Math.abs(w * Math.cos(r)) + Math.abs(h * Math.sin(r)), eh = Math.abs(w * Math.sin(r)) + Math.abs(h * Math.cos(r));
+        const box = [cd.x - ew / 2 - 6 * u, cd.y - eh / 2 - 6 * u, cd.x + ew / 2 + 6 * u, cd.y + eh / 2 + 6 * u];
+        if (boxes.some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
+        boxes.push(box); mine.push({ x: cd.x, y: cd.y });
+        out.push({ x: cd.x, y: cd.y, ang, text, w, h, pos: cd.c[cd.k] });
+      }
+    }
+    return out;
+  }
   let labelBoxes = [];
   function placeLabels() {
     labelGroup.clearLayers(); labelBoxes = extBoxes.slice();
     if (state.lines && state.labels && lineSets.length) {
-      const size = map.getSize(), cx = size.x / 2, cy = size.y / 2;
-      const panelOpen = !$('panel').classList.contains('hidden');
+      const size = map.getSize(), panelOpen = !$('panel').classList.contains('hidden');
       const x0 = (panelOpen ? $('panel').offsetWidth + 40 : 40), x1 = size.x - 90, y0 = 90, y1 = size.y - 140;
-      const perLevel = 2, minSep = 300;
-      for (const { lv, chains } of lineSets) {
-        const text = fmtLevel(lv), w = text.length * 6.4 + 12, h = 16, cand = [];
-        for (const c of chains) {
-          if (c.length < 14) continue;
-          for (let k = 6; k < c.length - 6; k += 3) {
-            const p = map.latLngToContainerPoint(c[k]);
-            if (p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1) continue;
-            cand.push({ x: p.x, y: p.y, c, k, d: (p.x - cx) * (p.x - cx) + (p.y - cy) * (p.y - cy) });
-          }
-        }
-        cand.sort((p, q) => p.d - q.d);
-        const mine = [];
-        for (const cd of cand.slice(0, 2500)) {
-          if (mine.length >= perLevel) break;
-          if (mine.some((m) => Math.hypot(m.x - cd.x, m.y - cd.y) < minSep)) continue;
-          const pa = map.latLngToContainerPoint(cd.c[cd.k - 6]), pb = map.latLngToContainerPoint(cd.c[cd.k + 6]);
-          const a1 = Math.atan2(cd.y - pa.y, cd.x - pa.x), a2 = Math.atan2(pb.y - cd.y, pb.x - cd.x);
-          let turn = Math.abs(a2 - a1); if (turn > Math.PI) turn = 2 * Math.PI - turn;
-          if (turn > 0.35) continue;                                              // skip bends
-          let ang = Math.atan2(pb.y - pa.y, pb.x - pa.x) * 180 / Math.PI;
-          if (ang > 90) ang -= 180; if (ang < -90) ang += 180;
-          const r = ang * Math.PI / 180, ew = Math.abs(w * Math.cos(r)) + Math.abs(h * Math.sin(r)), eh = Math.abs(w * Math.sin(r)) + Math.abs(h * Math.cos(r));
-          const box = [cd.x - ew / 2 - 6, cd.y - eh / 2 - 6, cd.x + ew / 2 + 6, cd.y + eh / 2 + 6];
-          if (labelBoxes.some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
-          L.marker(cd.c[cd.k], {
-            interactive: false, keyboard: false, pane: 'labelsPane',
-            icon: L.divIcon({ className: 'clabel', iconSize: [0, 0],
-              html: `<span style="transform:translate(-50%,-50%) rotate(${ang.toFixed(1)}deg)">${text}</span>` }),
-          }).addTo(labelGroup);
-          labelBoxes.push(box); mine.push({ x: cd.x, y: cd.y });
-        }
+      const items = layoutContourLabels((c) => map.latLngToContainerPoint(c), 1, { x: size.x / 2, y: size.y / 2 },
+        (x, y) => x < x0 || x > x1 || y < y0 || y > y1, labelBoxes);
+      for (const it of items) {
+        L.marker(it.pos, {
+          interactive: false, keyboard: false, pane: 'labelsPane',
+          icon: L.divIcon({ className: 'clabel', iconSize: [0, 0],
+            html: `<span style="transform:translate(-50%,-50%) rotate(${it.ang.toFixed(1)}deg)">${it.text}</span>` }),
+        }).addTo(labelGroup);
       }
     }
     drawPlaces();
@@ -515,6 +522,46 @@
     if (field.unit === 'h') return `${v.toFixed(1)} h`;
     return `${Math.round(v)} min`;
   }
+  const PFONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
+  // greedy, population-ordered label layout; `pos(i)` gives the pixel position of place i, `boxes` holds already-occupied boxes
+  function layoutPlaces(ctx, W, H, pos, u, thr, boxes, maxN) {
+    const hash = new Map(), CELL = 64 * u, items = [];
+    const cells = (b, fn) => { for (let cx = Math.floor(b[0] / CELL); cx <= Math.floor(b[2] / CELL); cx++) for (let cy = Math.floor(b[1] / CELL); cy <= Math.floor(b[3] / CELL); cy++) { const r = fn(cx * 100003 + cy); if (r === false) return false; } return true; };
+    const free = (b) => cells(b, (k) => { const l = hash.get(k); if (l) for (const q of l) if (b[0] < q[2] && b[2] > q[0] && b[1] < q[3] && b[3] > q[1]) return false; });
+    const mark = (b) => cells(b, (k) => { const l = hash.get(k); if (l) l.push(b); else hash.set(k, [b]); });
+    for (const lb of boxes) mark(lb);
+    for (let i = 0; i < places.n && items.length < maxN; i++) {
+      if (places.pop[i] < thr) break;                                     // sorted by population, largest first
+      const [px, py] = pos(i);
+      if (px < -20 * u || py < -20 * u || px > W + 20 * u || py > H + 20 * u) continue;
+      const big = places.pop[i] >= 1e6, name = places.name[i];
+      ctx.font = `${big ? '600 ' : ''}${(big ? 13 : 12) * u}px ${PFONT}`;
+      let sub = '';
+      if (state.placeVals && field) sub = valueText(valueAt(places.lat[i], places.lon[i]));
+      const w = Math.max(ctx.measureText(name).width, sub ? ctx.measureText(sub).width : 0), h = (sub ? 27 : 14) * u;
+      const box = [px - 4 * u, py - 9 * u, px + 9 * u + w, py - 9 * u + h];
+      if (!free(box)) continue;
+      mark(box);
+      items.push({ i, x: px, y: py, big, name, sub });
+    }
+    return items;
+  }
+  function paintPlaces(ctx, items, u) {
+    ctx.textBaseline = 'alphabetic'; ctx.lineJoin = 'round';
+    for (const it of items) {
+      const { i, x: px, y: py, big, name, sub } = it;
+      ctx.font = `${big ? '600 ' : ''}${(big ? 13 : 12) * u}px ${PFONT}`;
+      const r = (big ? 4 : places.pop[i] >= 1e5 ? 3.4 : 2.6) * u;
+      ctx.beginPath(); ctx.arc(px, py, r, 0, 6.2832); ctx.fillStyle = '#111'; ctx.fill();
+      ctx.lineWidth = 1.5 * u; ctx.strokeStyle = '#fff'; ctx.stroke();
+      ctx.lineWidth = 3 * u; ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.strokeText(name, px + 7 * u, py + 4 * u);
+      ctx.fillStyle = '#111'; ctx.fillText(name, px + 7 * u, py + 4 * u);
+      if (sub) {
+        ctx.font = `600 ${11 * u}px ${PFONT}`;
+        ctx.strokeText(sub, px + 7 * u, py + 16 * u); ctx.fillStyle = '#7a1f00'; ctx.fillText(sub, px + 7 * u, py + 16 * u);
+      }
+    }
+  }
   function drawPlaces() {
     if (!placesCanvas) return;
     const size = map.getSize(), dpr = window.devicePixelRatio || 1;
@@ -524,45 +571,11 @@
     placesDrawn = [];
     if (!places || !state.places) return;
     const ctx = placesCanvas.getContext('2d');
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.textBaseline = 'alphabetic'; ctx.lineJoin = 'round';
-    const z = map.getZoom(), thr = popThreshold(z), o = map.project(map.containerPointToLatLng([0, 0]), z), sc = Math.pow(2, z) / RES0;
-    const hash = new Map(), CELL = 64;
-    const free = (b) => {
-      for (let cx = Math.floor(b[0] / CELL); cx <= Math.floor(b[2] / CELL); cx++) for (let cy = Math.floor(b[1] / CELL); cy <= Math.floor(b[3] / CELL); cy++) {
-        const l = hash.get(cx * 100003 + cy); if (l) for (const q of l) if (b[0] < q[2] && b[2] > q[0] && b[1] < q[3] && b[3] > q[1]) return false;
-      }
-      return true;
-    };
-    const mark = (b) => {
-      for (let cx = Math.floor(b[0] / CELL); cx <= Math.floor(b[2] / CELL); cx++) for (let cy = Math.floor(b[1] / CELL); cy <= Math.floor(b[3] / CELL); cy++) {
-        const k = cx * 100003 + cy, l = hash.get(k); if (l) l.push(b); else hash.set(k, [b]);
-      }
-    };
-    for (const lb of labelBoxes) mark(lb);                              // contour labels take priority over city names
-    let count = 0;
-    for (let i = 0; i < places.n && count < 700; i++) {
-      if (places.pop[i] < thr) break;                                     // sorted by population, largest first
-      const px = places.X[i] * sc - o.x, py = -places.Y[i] * sc - o.y;
-      if (px < -20 || py < -20 || px > size.x + 20 || py > size.y + 20) continue;
-      const big = places.pop[i] >= 1e6, name = places.name[i];
-      ctx.font = `${big ? '600 13px' : '12px'} system-ui, -apple-system, "Segoe UI", sans-serif`;
-      let sub = '';
-      if (state.placeVals && field) sub = valueText(valueAt(places.lat[i], places.lon[i]));
-      const w = Math.max(ctx.measureText(name).width, sub ? ctx.measureText(sub).width : 0), h = sub ? 27 : 14;
-      const box = [px - 4, py - 9, px + 9 + w, py - 9 + h];
-      if (!free(box)) continue;
-      mark(box); count++;
-      const r = big ? 4 : places.pop[i] >= 1e5 ? 3.4 : 2.6;
-      ctx.beginPath(); ctx.arc(px, py, r, 0, 6.2832); ctx.fillStyle = '#111'; ctx.fill();
-      ctx.lineWidth = 1.5; ctx.strokeStyle = '#fff'; ctx.stroke();
-      ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.strokeText(name, px + 7, py + 4);
-      ctx.fillStyle = '#111'; ctx.fillText(name, px + 7, py + 4);
-      if (sub) {
-        ctx.font = '600 11px system-ui, sans-serif';
-        ctx.strokeText(sub, px + 7, py + 16); ctx.fillStyle = '#7a1f00'; ctx.fillText(sub, px + 7, py + 16);
-      }
-      placesDrawn.push({ i, x: px, y: py });
-    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const z = map.getZoom(), o = map.project(map.containerPointToLatLng([0, 0]), z), sc = Math.pow(2, z) / RES0;
+    const items = layoutPlaces(ctx, size.x, size.y, (i) => [places.X[i] * sc - o.x, -places.Y[i] * sc - o.y], 1, popThreshold(z), labelBoxes, 700);
+    paintPlaces(ctx, items, 1);
+    placesDrawn = items.map((t) => ({ i: t.i, x: t.x, y: t.y }));
   }
   function nearestPlace(pt, maxPx = 12) {
     let best = null, bd = maxPx * maxPx;
@@ -640,7 +653,7 @@
       if (d < 40000 && places.pop[i] > pp) { pp = places.pop[i]; pi = i; }       // prefer the biggest town within 40 km
     }
     let i = pi >= 0 ? pi : bi, km = Math.round(Math.hypot(places.X[i] - q.x, places.Y[i] - q.y) / 1000);
-    if (km > 600) {                                                   // far from everything: anchor on a recognisable city instead of a hamlet
+    if (km > 1500) {                                                 // far from everything: anchor on a recognisable city instead of a hamlet
       let bj = -1, dj = Infinity;
       for (let t = 0; t < places.n; t++) if (places.pop[t] >= 100000) { const d = Math.hypot(places.X[t] - q.x, places.Y[t] - q.y); if (d < dj) { dj = d; bj = t; } }
       if (bj >= 0) { i = bj; km = Math.round(dj / 1000); }
@@ -665,18 +678,88 @@
     if (field.kind === 'length') return fmtDur(v);
     return field.kind === 'daylight' ? fmtDelta(v * 60) : fmtDelta(v);
   }
-  function drawExtremes(r) {
+  // ---- land mask (from the basemap polygons) and the land-only samples used for the extremes
+  let landMask = null, landSamples = null;
+  const LM_STEP = 0.1;
+  function buildLandMask() {
+    const W = Math.round((DOM.lonE - DOM.lonW) / LM_STEP), H = Math.round((DOM.latN - DOM.latS) / LM_STEP);
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const g = cv.getContext('2d', { willReadFrequently: true });
+    g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+    const fillPolys = (polys, color) => {
+      g.fillStyle = color;
+      for (const poly of polys) {
+        g.beginPath();
+        for (const ring of poly) { ring.forEach(([x, y], k) => { const px = (x - DOM.lonW) / LM_STEP, py = (DOM.latN - y) / LM_STEP; if (k) g.lineTo(px, py); else g.moveTo(px, py); }); g.closePath(); }
+        g.fill('evenodd');
+      }
+    };
+    fillPolys(basemap.land, '#fff'); fillPolys(basemap.lakes, '#000');       // lakes are not "land"
+    const d = g.getImageData(0, 0, W, H).data, m = new Uint8Array(W * H);
+    for (let k = 0; k < m.length; k++) m[k] = d[k * 4] > 127 ? 1 : 0;
+    landMask = { W, H, m };
+  }
+  const isLand = (lat, lon) => {
+    if (!landMask) return true;
+    const i = Math.floor((DOM.latN - lat) / LM_STEP), j = Math.floor((lon - DOM.lonW) / LM_STEP);
+    return i >= 0 && j >= 0 && i < landMask.H && j < landMask.W && landMask.m[i * landMask.W + j] === 1;
+  };
+  function buildLandSamples() {            // field values on a fine (0.25 deg) grid, land only
+    const LA = [], LO = [], V = [], X = [], Y = [];
+    for (let lat = DOM.latS; lat <= DOM.latN + 1e-9; lat += 0.25) for (let lon = DOM.lonW; lon <= DOM.lonE + 1e-9; lon += 0.25) {
+      if (!isLand(lat, lon)) continue;
+      const v = valueAt(lat, lon);
+      if (v !== v) continue;
+      const q = LCC.project({ lat, lng: lon });
+      LA.push(lat); LO.push(lon); V.push(v); X.push(q.x); Y.push(q.y);
+    }
+    landSamples = { n: V.length, lat: LA, lon: LO, v: V, X, Y };
+  }
+  // earliest / latest (or max / min) over land samples that satisfy inside(X, Y); ties go to the sample nearest `mid` (metres)
+  function landExtremes(inside, mid) {
+    const S = landSamples;
+    if (!S || !S.n) return null;
+    let mn = Infinity, mx = -Infinity;
+    const idx = [];
+    for (let k = 0; k < S.n; k++) {
+      if (!inside(S.X[k], S.Y[k])) continue;
+      idx.push(k); const v = S.v[k];
+      if (v < mn) mn = v; if (v > mx) mx = v;
+    }
+    if (!idx.length) return null;
+    const tol = field.unit === 'clock' ? 0.5 : field.unit === 'h' ? 0.005 : 0.05;
+    const pick = (target) => {
+      let best = -1, bd = Infinity;
+      for (const k of idx) {
+        if (Math.abs(S.v[k] - target) > tol) continue;
+        const d = (S.X[k] - mid.x) ** 2 + (S.Y[k] - mid.y) ** 2;
+        if (d < bd) { bd = d; best = k; }
+      }
+      return { lat: S.lat[best], lon: S.lon[best], v: S.v[best] };
+    };
+    return { mn, mx, lo: pick(mn), hi: pick(mx) };
+  }
+  function screenExtremes() {
+    if (!landSamples) return null;
+    const sz = map.getSize(), panelOpen = !$('panel').classList.contains('hidden');
+    const X0 = panelOpen ? $('panel').offsetWidth + 16 : 8, X1 = sz.x - 80, Y0 = 76, Y1 = Math.min(sz.y - 140, $('legend').getBoundingClientRect().top - 34);
+    const z = map.getZoom(), o = map.project(map.containerPointToLatLng([0, 0]), z), sc = Math.pow(2, z) / RES0;
+    return landExtremes((X, Y) => { const px = X * sc - o.x, py = -Y * sc - o.y; return px >= X0 && px <= X1 && py >= Y0 && py <= Y1; }, LCC.project(map.getCenter()));
+  }
+  function extremeItems(E) {               // what to print for each marker
+    const names = extremeLabels(E), items = [[names[0], E.lo], [names[1], E.hi]];
+    if (Math.abs(E.mx - E.mn) < 1e-9) items.pop();                          // flat field: a single dot is enough
+    return items.map(([label, e]) => ({ label, e, place: placeNear(e.lat, e.lon), val: extremeValue(e.v) }));
+  }
+  function drawExtremes(E) {
     if (!extGroup) return;
     extGroup.clearLayers(); extBoxes = [];
-    if (!state.ext || !r || !r.lo || !r.hi) return;
-    const size = map.getSize(), panelOpen = !$('panel').classList.contains('hidden'), left = panelOpen ? $('panel').offsetWidth + 20 : 10;
-    const names = extremeLabels(r);
-    const items = [[names[0], r.lo], [names[1], r.hi]];
-    if (Math.abs(r.mx - r.mn) < 1e-9) items.pop();                         // flat field: a single dot is enough
-    for (const [label, e] of items) {
-      const place = placeNear(e.lat, e.lon), val = extremeValue(e.v), p = map.latLngToContainerPoint([e.lat, e.lon]);
+    if (!state.ext || !E) return;
+    const size = map.getSize();
+    for (const { label, e, place, val } of extremeItems(E)) {
+      const p = map.latLngToContainerPoint([e.lat, e.lon]);
       const w = Math.max(label.length, place.length, val.length) * 6.4 + 16, h = 46;
-      const side = (p.x + 12 + w > size.x - 70 || (p.x + 12 < left && false)) ? 'l' : 'r';
+      const side = (p.x + 12 + w > size.x - 70) ? 'l' : 'r';
       const bx = side === 'r' ? p.x + 12 : p.x - 12 - w;
       extBoxes.push([bx - 4, p.y - h / 2 - 4, bx + w + 4, p.y + h / 2 + 4]);
       L.marker([e.lat, e.lon], {
@@ -704,16 +787,16 @@
 
   function updateStatsAndTitle() {
     if (!field) return;
-    const R = viewStats(), { mn, mx } = R;
-    drawExtremes(R);
-    const clock = field.unit === 'clock';
+    const R = viewStats(), E = screenExtremes();                // R: everything in view (title wording);  E: over land only
+    drawExtremes(E);
+    const { mn, mx } = R, sm = E ? E.mn : R.mn, sx = E ? E.mx : R.mx, clock = field.unit === 'clock';
     if (clock) {
       const f = (x) => (isFinite(x) ? fmtClock12(x) : 'n/a');
-      $('stats').innerHTML = `Earliest: ${f(mn)}<br>Latest: ${f(mx)}`;
+      $('stats').innerHTML = `Earliest: ${f(sm)}<br>Latest: ${f(sx)}${E ? '<div class="sub">over land in view</div>' : ''}`;
     } else {
       const u = field.unit === 'h' ? 'hours' : 'min';
       const f1 = (x) => (isFinite(x) ? (Math.round(x * 10) / 10).toFixed(1) : 'n/a');
-      $('stats').innerHTML = `Max: ${f1(mx)} ${u}<br>Min: ${f1(mn)} ${u}`;
+      $('stats').innerHTML = `Max: ${f1(sx)} ${u}<br>Min: ${f1(sm)} ${u}${E ? '<div class="sub">over land in view</div>' : ''}`;
     }
     let t1, t2;
     if (state.mode === 'day') {
@@ -732,11 +815,13 @@
     $('title1').textContent = t1; $('title2').textContent = t2;
   }
 
+  let legSegs = [], legNotes = [];
   function updateLegend() {
     const f = field, warm = $('legWarm'), dark = $('legDark');
     const useClasses = state.scheme === 'classes' && f.classes;
     if (useClasses) {
       const rgb = classColors(f), n = rgb.length;
+      legSegs = rgb.map((c, i) => [c, i / n, (i + 1) / n]);
       $('bar').style.background = `linear-gradient(to right, ${rgb.map((c, i) =>
         `rgb(${c[0]},${c[1]},${c[2]}) ${(i / n * 100).toFixed(2)}% ${((i + 1) / n * 100).toFixed(2)}%`).join(',')})`;
       $('ticks').innerHTML = CLASS_EDGES.map((e, i) => `<span style="left:${((i + 1) / n * 100).toFixed(2)}%">${e}</span>`).join('');
@@ -744,10 +829,10 @@
       dark.textContent = '';
     } else {
       const lo = f.mode === 'neg' ? f.min : f.cmin, hi = f.mode === 'neg' ? f.max : f.cmax;
-      const N = 4 * f.pal.rgb.length, segs = [];
+      const N = 4 * f.pal.rgb.length, segs = []; legSegs = [];
       for (let k = 0; k < N; k++) {                           // discrete classes: sample the middle of each quarter-class
         const v = lo + (hi - lo) * (k + 0.5) / N, c = colorOf(v, f), a = (k / N * 100).toFixed(2), b = ((k + 1) / N * 100).toFixed(2);
-        segs.push(`rgb(${c[0]},${c[1]},${c[2]}) ${a}% ${b}%`);
+        segs.push(`rgb(${c[0]},${c[1]},${c[2]}) ${a}% ${b}%`); legSegs.push([c, k / N, (k + 1) / N]);
       }
       $('bar').style.background = `linear-gradient(to right, ${segs.join(',')})`;
       const fmt = (v) => (f.unit === 'clock' ? fmtClock12(v) : f.unit === 'h' ? `${Number(v.toFixed(1))} h` : `${Math.round(v)} min`);
@@ -780,11 +865,14 @@
       if (a < 0.02 && b < 0.02) night = true; else if (a > 23.98 && b > 23.98) up = true;
     }
     const when = state.mode === 'day' ? 'all day' : 'on both dates';
-    const notes = [];
-    if (night) notes.push(`<span class="sw" style="background:#d9d9d9"></span>Sun stays down ${when}`);
-    if (up) notes.push(`<span class="sw" style="background:#fff"></span>Sun stays up ${when}`);
-    if (state.tzLines) notes.push(state.mode === 'day' ? '<span class="tzk"></span>Time-zone boundary' : '<span class="tzk"></span>Zone boundary (dashed = DST difference on one date)');
-    notes.push(`<span class="cb">${f.pal.label}</span>`);
+    const notes = []; legNotes = [];
+    if (night) { notes.push(`<span class="sw" style="background:#d9d9d9"></span>Sun stays down ${when}`); legNotes.push({ sw: '#d9d9d9', text: `Sun stays down ${when}` }); }
+    if (up) { notes.push(`<span class="sw" style="background:#fff"></span>Sun stays up ${when}`); legNotes.push({ sw: '#ffffff', text: `Sun stays up ${when}` }); }
+    if (state.tzLines) {
+      const t = state.mode === 'day' ? 'Time-zone boundary' : 'Zone boundary (dashed = DST difference on one date)';
+      notes.push(`<span class="tzk"></span>${t}`); legNotes.push({ tz: true, text: t });
+    }
+    notes.push(`<span class="cb">${f.pal.label}</span>`); legNotes.push({ text: f.pal.label, plain: true });
     $('legNote').innerHTML = notes.join(' &nbsp; ');
   }
 
@@ -936,7 +1024,7 @@
       else [a, b] = await Promise.all([loadDay(state.a), loadDay(state.b)]);
       if (my !== refreshToken) return;
       dayA = a; dayB = b;
-      buildField(); updateLegend(); fieldLayer.redraw(); updateStatsAndTitle(); drawContours(); drawPlaces(); updateTzLines();
+      buildField(); buildLandSamples(); updateLegend(); fieldLayer.redraw(); updateStatsAndTitle(); drawContours(); drawPlaces(); updateTzLines();
       const ap = [a, b].find((d) => d.ref.approx);
       if (ap) toast(`Solar data for ${ap.ref.y} has not been generated; using ${ap.ref.dy} (differences are small).`, false, 6000);
       else $('status').className = '';
@@ -982,6 +1070,284 @@
     coastGroup.setStyle({ color: s.coast, weight: s.coastW, opacity: s.lineOp });
     stateGroup.setStyle({ color: s.state, weight: s.stateW, opacity: s.lineOp });
     borderGroup.setStyle({ color: s.border, weight: s.borderW, opacity: s.lineOp });
+  }
+
+  // ------------------------------------------------------------------ high-resolution image export (PNG, 300 DPI)
+  const EXPORT_DPI = 300;
+  const EXPORT_SIZES = {                    // inches
+    letter: [11, 8.5], tabloid: [17, 11], a4: [11.69, 8.27], view: [11, 0],
+  };
+  let exporting = false;
+  const crcTable = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  function crc32(b) { let c = -1; for (let i = 0; i < b.length; i++) c = crcTable[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ -1) >>> 0; }
+  function pngWithDpi(bytes, dpi) {          // insert a pHYs chunk right after IHDR so viewers / print software know the resolution
+    const ppm = Math.round(dpi / 0.0254), chunk = new Uint8Array(21), dv = new DataView(chunk.buffer);
+    dv.setUint32(0, 9); chunk.set([0x70, 0x48, 0x59, 0x73], 4); dv.setUint32(8, ppm); dv.setUint32(12, ppm); chunk[16] = 1;
+    dv.setUint32(17, crc32(chunk.subarray(4, 17)));
+    const out = new Uint8Array(bytes.length + 21);
+    out.set(bytes.subarray(0, 33), 0); out.set(chunk, 33); out.set(bytes.subarray(33), 54);
+    return out;
+  }
+  const yieldUI = () => new Promise((r) => setTimeout(r, 0));
+
+  function wrapText(ctx, text, maxW) {
+    const words = text.split(' '), lines = []; let cur = '';
+    for (const w of words) { const t = cur ? cur + ' ' + w : w; if (cur && ctx.measureText(t).width > maxW) { lines.push(cur); cur = w; } else cur = t; }
+    if (cur) lines.push(cur);
+    return lines;
+  }
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+  }
+  function cardBox(ctx, x, y, w, h, u) {
+    ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.28)'; ctx.shadowBlur = 8 * u; ctx.shadowOffsetY = 2 * u;
+    ctx.fillStyle = 'rgba(255,255,255,.95)'; roundRect(ctx, x, y, w, h, 8 * u); ctx.fill(); ctx.restore();
+    ctx.strokeStyle = 'rgba(0,0,0,.18)'; ctx.lineWidth = u; roundRect(ctx, x, y, w, h, 8 * u); ctx.stroke();
+  }
+
+  // Builds the four info cards (title, legend, stats, credit) for a page; returns their rectangles and painters.
+  function exportCards(ctx, Wo, Ho, u) {
+    const F = (w, px) => `${w} ${px * u}px ${PFONT}`, M = 12 * u, cards = {};
+    // title
+    {
+      const t1 = $('title1').textContent, t2 = $('title2').textContent;
+      ctx.font = F(700, 17); const w1 = ctx.measureText(t1).width; ctx.font = F(700, 15); const w2 = ctx.measureText(t2).width;
+      const w = Math.min(Wo - 2 * M, Math.max(w1, w2) + 36 * u), h = 62 * u, x = (Wo - w) / 2, y = M;
+      cards.title = { x, y, w, h, paint() {
+        cardBox(ctx, x, y, w, h, u); ctx.fillStyle = '#16202b'; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+        ctx.font = F(700, 17); ctx.fillText(t1, Wo / 2, y + 25 * u); ctx.font = F(700, 15); ctx.fillText(t2, Wo / 2, y + 47 * u); ctx.textAlign = 'left';
+      } };
+    }
+    // legend
+    {
+      const w = 470 * u, warm = $('legWarm').textContent, dark = $('legDark').textContent;
+      const ticks = [...$('ticks').children].map((e) => ({ pos: parseFloat(e.style.left) / 100, text: e.textContent }));
+      ctx.font = F(400, 11.5);
+      const noteItems = legNotes.map((n) => ({ ...n, tw: ctx.measureText(n.text).width, w: (n.plain ? 0 : 18 * u) + ctx.measureText(n.text).width }));
+      const lines = []; let cur = [], cw = 0, gap = 14 * u;
+      for (const n of noteItems) { if (cur.length && cw + gap + n.w > w - 24 * u) { lines.push(cur); cur = []; cw = 0; } cw += (cur.length ? gap : 0) + n.w; cur.push(n); }
+      if (cur.length) lines.push(cur);
+      const h = (12 + 15 + 8 + 15 + 17 + (dark ? 17 : 0) + lines.length * 17 + 6) * u, x = (Wo - w) / 2, y = Ho - M - h;
+      cards.legend = { x, y, w, h, paint() {
+        cardBox(ctx, x, y, w, h, u); let yy = y + 8 * u;
+        ctx.fillStyle = '#333'; ctx.textAlign = 'center'; ctx.font = F(400, 12.5); ctx.fillText(warm, Wo / 2, yy + 11 * u); yy += 18 * u;
+        const bx = x + 24 * u, bw = w - 48 * u, bh = 14 * u;
+        for (const [c, a, b] of legSegs) { ctx.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`; ctx.fillRect(bx + a * bw - 0.4 * u, yy, (b - a) * bw + 0.8 * u, bh); }
+        ctx.strokeStyle = '#777'; ctx.lineWidth = u; ctx.strokeRect(bx, yy, bw, bh); yy += bh;
+        ctx.font = F(400, 11.5); ctx.fillStyle = '#333';
+        for (const t of ticks) { ctx.textAlign = t.pos < 0.03 ? 'left' : t.pos > 0.97 ? 'right' : 'center'; ctx.fillText(t.text, bx + t.pos * bw + (t.pos < 0.03 ? -2 * u : t.pos > 0.97 ? 2 * u : 0), yy + 13 * u); }
+        yy += 17 * u; ctx.textAlign = 'center';
+        if (dark) { ctx.font = F(400, 12.5); ctx.fillText(dark, Wo / 2, yy + 11 * u); yy += 17 * u; }
+        ctx.font = F(400, 11.5); ctx.fillStyle = '#444';
+        for (const ln of lines) {
+          const tot = ln.reduce((a, n, i) => a + n.w + (i ? gap : 0), 0); let xx = Wo / 2 - tot / 2; ctx.textAlign = 'left';
+          for (const n of ln) {
+            if (n.sw) { ctx.fillStyle = n.sw; ctx.fillRect(xx, yy + 1 * u, 12 * u, 11 * u); ctx.strokeStyle = '#888'; ctx.lineWidth = u; ctx.strokeRect(xx, yy + 1 * u, 12 * u, 11 * u); }
+            if (n.tz) { ctx.strokeStyle = '#4b1c8f'; ctx.lineWidth = 2.2 * u; ctx.beginPath(); ctx.moveTo(xx, yy + 7 * u); ctx.lineTo(xx + 13 * u, yy + 7 * u); ctx.stroke(); }
+            ctx.fillStyle = '#444'; ctx.fillText(n.text, xx + (n.plain ? 0 : 18 * u), yy + 10.5 * u); xx += n.w + gap;
+          }
+          yy += 17 * u;
+        }
+        ctx.textAlign = 'left';
+      } };
+    }
+    // stats (bottom right)
+    {
+      const rows = $('stats').innerText.split('\n').filter(Boolean);
+      ctx.font = F(400, 13); const w = Math.max(...rows.map((r) => ctx.measureText(r).width)) + 22 * u, h = (rows.length * 18 + 8) * u;
+      const x = Wo - M - w, y = Ho - M - h;
+      cards.stats = { x, y, w, h, paint() {
+        cardBox(ctx, x, y, w, h, u); ctx.textAlign = 'right'; let yy = y + 18 * u;
+        rows.forEach((r, i) => { const small = /over land/.test(r); ctx.font = F(400, small ? 10.5 : 13); ctx.fillStyle = small ? '#5a6573' : '#16202b'; ctx.fillText(r, x + w - 11 * u, yy - (small ? 3 : 0) * u); yy += (small ? 14 : 18) * u; });
+        ctx.textAlign = 'left';
+      } };
+    }
+    // credit (bottom left)
+    {
+      const rows = [['Generated using PyEphem', 12.5], ['Data compiled and map created by', 12.5], ['Aaron Perry (aaronperry-dev.github.io)', 12.5],
+                    ['Basemap: Natural Earth · Places: GeoNames (CC BY 4.0)', 10]];
+      let w = 0; for (const [t, px] of rows) { ctx.font = F(400, px); w = Math.max(w, ctx.measureText(t).width); }
+      w += 22 * u; const h = (3 * 17 + 15 + 10) * u, x = M, y = Ho - M - h;
+      cards.credit = { x, y, w, h, paint() {
+        cardBox(ctx, x, y, w, h, u); let yy = y + 18 * u; ctx.textAlign = 'left';
+        rows.forEach(([t, px], i) => { ctx.font = F(400, px); ctx.fillStyle = i === 3 ? '#5a6573' : '#16202b'; ctx.fillText(t, x + 11 * u, yy); yy += (i === 2 ? 17 : 17) * u; });
+      } };
+    }
+    return cards;
+  }
+
+  async function renderExport(Wo, Ho, progress) {
+    const st = STYLES[state.style] || STYLES.original, f = field;
+    const sz = map.getSize(), panelOpen = !$('panel').classList.contains('hidden'), X0 = panelOpen ? $('panel').offsetWidth + 16 : 0;
+    const s = Math.min(Wo / (sz.x - X0), Ho / sz.y);                      // current view (minus side panel) fitted into the page
+    const ui = Math.min(Wo / 1400, Ho / 900);                           // sizes of text / lines, relative to a 1400 px wide screen
+    const z = map.getZoom(), o = map.project(map.containerPointToLatLng([0, 0]), z), mpp = RES0 / Math.pow(2, z);
+    const cxm = (o.x + (X0 + sz.x) / 2) * mpp, cym = -(o.y + sz.y / 2) * mpp, k = s / mpp;   // page centre in metres, px per metre
+    const tx = (X) => (X - cxm) * k + Wo / 2, ty = (Y) => -(Y - cym) * k + Ho / 2;
+    const P = (lat, lon) => { const q = LCC.project({ lat, lng: lon > 84 ? lon - 360 : lon }); return [tx(q.x), ty(q.y)]; };
+    const PP = (c) => { const q = P(c[0], c[1]); return { x: q[0], y: q[1] }; };
+    const cv = document.createElement('canvas'); cv.width = Wo; cv.height = Ho;
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = st.ocean; ctx.fillRect(0, 0, Wo, Ho);
+
+    // --- land and lakes
+    const polys = (list, color) => {
+      ctx.fillStyle = color;
+      for (const poly of list) {
+        ctx.beginPath();
+        for (const ring of poly) { ring.forEach(([x, y], i) => { const q = P(y, x); if (i) ctx.lineTo(q[0], q[1]); else ctx.moveTo(q[0], q[1]); }); ctx.closePath(); }
+        ctx.fill('evenodd');
+      }
+    };
+    polys(basemap.land, st.land); polys(basemap.lakes, st.lake);
+    progress('Land', 0.02); await yieldUI();
+
+    // --- the data field, one page pixel at a time
+    const fc = document.createElement('canvas'); fc.width = Wo; fc.height = Ho;
+    const fctx = fc.getContext('2d'), img = fctx.createImageData(Wo, Ho), data = img.data, ll = [0, 0];
+    for (let py = 0; py < Ho; py++) {
+      const Y = cym - (py + 0.5 - Ho / 2) / k;
+      for (let px = 0; px < Wo; px++) {
+        LCC.inverse(cxm + (px + 0.5 - Wo / 2) / k, Y, ll);
+        const lat = ll[0];
+        if (lat < DOM.latS || lat > DOM.latN) continue;
+        const lon = wrapLon(ll[1]);
+        if (lon < DOM.lonW || lon > DOM.lonE) continue;
+        const v = valueAt(lat, lon);
+        let c;
+        if (v !== v) { const sp = specialAt(lat, lon); if (!sp) continue; c = SPECIAL_RGB[sp]; } else c = colorOf(v, f);
+        const o4 = (py * Wo + px) * 4; data[o4] = c[0]; data[o4 + 1] = c[1]; data[o4 + 2] = c[2]; data[o4 + 3] = 255;
+      }
+      if (py % 48 === 47) { progress('Colouring the map', 0.05 + 0.75 * py / Ho); await yieldUI(); }
+    }
+    fctx.putImageData(img, 0, 0);
+    ctx.globalAlpha = state.opacity; ctx.drawImage(fc, 0, 0); ctx.globalAlpha = 1;
+    fc.width = fc.height = 1;                                              // release the memory
+    progress('Lines', 0.82); await yieldUI();
+
+    // --- vector lines
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    const stroke = (list, color, w) => {
+      ctx.strokeStyle = color; ctx.lineWidth = w * ui; ctx.globalAlpha = st.lineOp;
+      ctx.beginPath();
+      for (const l of list) l.forEach(([x, y], i) => { const q = P(y, x); if (i) ctx.lineTo(q[0], q[1]); else ctx.moveTo(q[0], q[1]); });
+      ctx.stroke(); ctx.globalAlpha = 1;
+    };
+    stroke(basemap.coast, st.coast, st.coastW * 1.3); stroke(basemap.states, st.state, st.stateW * 1.3); stroke(basemap.borders, st.border, st.borderW * 1.3);
+
+    // time-zone boundaries (only where clocks differ on the selected date(s))
+    if (state.tzLines && tzPairs.length) {
+      const dates = state.mode === 'day' ? [state.day] : [state.a, state.b], offs = dates.map(zoneOffsetsFor);
+      const path = (p) => { ctx.beginPath(); for (const ring of p.main.getLatLngs()) ring.forEach((q, i) => { const c = P(q.lat, q.lng); if (i) ctx.lineTo(c[0], c[1]); else ctx.moveTo(c[0], c[1]); }); ctx.stroke(); };
+      for (const pass of [0, 1]) for (const p of tzPairs) {
+        const n = offs.filter((oo) => oo[p.a] !== oo[p.b]).length; if (!n) continue;
+        ctx.setLineDash(n < dates.length ? [6 * ui, 5 * ui] : []);
+        if (pass === 0) { ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.lineWidth = 4.8 * ui; } else { ctx.strokeStyle = 'rgba(75,28,143,.95)'; ctx.lineWidth = 2.2 * ui; }
+        path(p);
+      }
+      ctx.setLineDash([]);
+    }
+
+    // contour lines
+    if (state.lines) {
+      ctx.strokeStyle = '#000'; ctx.globalAlpha = f.unit === 'clock' ? 0.75 : 0.9;
+      for (const { lv, chains } of lineSets) {
+        ctx.lineWidth = (lv === 0 && f.unit !== 'clock' ? 2 : f.unit === 'clock' ? 0.9 : 1.2) * ui * 1.2;
+        ctx.beginPath();
+        for (const c of chains) c.forEach((q, i) => { const p = P(q[0], q[1]); if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); });
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+    progress('Labels', 0.88); await yieldUI();
+
+    // --- info cards first (their rectangles are kept clear of labels and markers)
+    const cards = exportCards(ctx, Wo, Ho, ui), pd = 10 * ui, rects = Object.values(cards).map((c) => [c.x - pd, c.y - pd, c.x + c.w + pd, c.y + c.h + pd]);
+    const inRects = (x, y) => rects.some((r) => x > r[0] && x < r[2] && y > r[1] && y < r[3]);
+    const boxes = rects.slice();
+
+    // markers at the extremes (over land, inside the page, clear of the cards)
+    let ext = [];
+    if (state.ext) {
+      const mTop = cards.title.y + cards.title.h + 40 * ui, mBot = cards.legend.y - 40 * ui, mSide = 40 * ui;
+      const E = landExtremes((X, Y) => { const px = tx(X), py = ty(Y); return px > mSide && px < Wo - mSide && py > mTop && py < mBot && !inRects(px, py); }, { x: cxm, y: cym });
+      if (E) for (const it of extremeItems(E)) {
+        const [px, py] = P(it.e.lat, it.e.lon);
+        ctx.font = `400 ${11.5 * ui}px ${PFONT}`; const w1 = ctx.measureText(it.place).width; ctx.font = `700 ${13 * ui}px ${PFONT}`;
+        const w = Math.max(w1, ctx.measureText(it.val).width, ctx.measureText(it.label.toUpperCase()).width * 1.05) + 18 * ui, h = 48 * ui;
+        const side = px + 12 * ui + w > Wo - 20 * ui ? 'l' : 'r', bx = side === 'r' ? px + 12 * ui : px - 12 * ui - w;
+        boxes.push([bx - 4 * ui, py - h / 2 - 4 * ui, bx + w + 4 * ui, py + h / 2 + 4 * ui]);
+        ext.push({ it, px, py, w, h, bx, side });
+      }
+    }
+
+    // contour labels
+    if (state.lines && state.labels && lineSets.length) {
+      const m = 30 * ui;
+      const items = layoutContourLabels(PP, ui, { x: Wo / 2, y: Ho / 2 }, (x, y) => x < m || x > Wo - m || y < m || y > Ho - m || inRects(x, y), boxes);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      for (const it of items) {
+        ctx.save(); ctx.translate(it.x, it.y); ctx.rotate(it.ang * Math.PI / 180);
+        ctx.fillStyle = 'rgba(255,255,255,.92)'; roundRect(ctx, -it.w / 2, -it.h / 2, it.w, it.h, 3 * ui); ctx.fill();
+        ctx.strokeStyle = 'rgba(0,0,0,.2)'; ctx.lineWidth = ui; ctx.stroke();
+        ctx.fillStyle = '#000'; ctx.font = `600 ${11 * ui}px ${PFONT}`; ctx.fillText(it.text, 0, 0.5 * ui); ctx.restore();
+      }
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    }
+
+    // cities and towns
+    if (places && state.places) {
+      const ze = z + Math.log2(s / ui);                                    // same density of towns as on screen
+      const items = layoutPlaces(ctx, Wo, Ho, (i) => [tx(places.X[i]), ty(places.Y[i])], ui, popThreshold(ze), boxes, 1400);
+      paintPlaces(ctx, items, ui);
+    }
+
+    // extreme markers
+    for (const { it, px, py, w, h, bx, side } of ext) {
+      ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.25)'; ctx.shadowBlur = 5 * ui; ctx.shadowOffsetY = ui;
+      ctx.fillStyle = 'rgba(255,255,255,.97)'; roundRect(ctx, bx, py - h / 2, w, h, 5 * ui); ctx.fill(); ctx.restore();
+      ctx.strokeStyle = 'rgba(0,0,0,.28)'; ctx.lineWidth = ui; roundRect(ctx, bx, py - h / 2, w, h, 5 * ui); ctx.stroke();
+      ctx.fillStyle = '#e00000'; ctx.fillRect(side === 'r' ? bx : bx + w - 3 * ui, py - h / 2 + 1 * ui, 3 * ui, h - 2 * ui);
+      const tx0 = side === 'r' ? bx + 9 * ui : bx + w - 9 * ui; ctx.textAlign = side === 'r' ? 'left' : 'right'; ctx.textBaseline = 'alphabetic';
+      ctx.fillStyle = '#a30000'; ctx.font = `600 ${10.5 * ui}px ${PFONT}`; ctx.fillText(it.label.toUpperCase(), tx0, py - h / 2 + 14 * ui);
+      ctx.fillStyle = '#111'; ctx.font = `700 ${11.5 * ui}px ${PFONT}`; ctx.fillText(it.place, tx0, py - h / 2 + 28 * ui);
+      ctx.font = `700 ${13 * ui}px ${PFONT}`; ctx.fillText(it.val, tx0, py - h / 2 + 43 * ui);
+      ctx.textAlign = 'left';
+      ctx.beginPath(); ctx.arc(px, py, 7 * ui, 0, 6.2832); ctx.fillStyle = '#e00000'; ctx.fill(); ctx.lineWidth = 2 * ui; ctx.strokeStyle = '#fff'; ctx.stroke();
+      ctx.lineWidth = ui; ctx.strokeStyle = 'rgba(0,0,0,.55)'; ctx.beginPath(); ctx.arc(px, py, 8 * ui, 0, 6.2832); ctx.stroke();
+    }
+    for (const c of Object.values(cards)) c.paint();
+    return cv;
+  }
+
+  function exportDims() {
+    const key = $('expSize').value, [wi, hi] = EXPORT_SIZES[key] || EXPORT_SIZES.letter;
+    const Wo = Math.round(wi * EXPORT_DPI);
+    if (hi) return [Wo, Math.round(hi * EXPORT_DPI)];
+    const sz = map.getSize(), panelOpen = !$('panel').classList.contains('hidden'), X0 = panelOpen ? $('panel').offsetWidth + 16 : 0;
+    return [Wo, clamp(Math.round(Wo * sz.y / (sz.x - X0)), 1500, 5100)];
+  }
+  async function exportPNG() {
+    if (exporting || !field) return;
+    exporting = true; const btn = $('expBtn'); btn.disabled = true;
+    try {
+      const [Wo, Ho] = exportDims(), t0 = performance.now();
+      const prog = (what, f) => toast(`Exporting ${Wo} × ${Ho} px · ${what} ${Math.round(f * 100)}%`, false, 0);
+      prog('Starting', 0); await yieldUI();
+      const cv = await renderExport(Wo, Ho, prog);
+      toast('Encoding PNG…', false, 0); await yieldUI();
+      const blob = await new Promise((r) => cv.toBlob(r, 'image/png'));
+      if (!blob) throw new Error('the browser could not encode an image this large');
+      const out = pngWithDpi(new Uint8Array(await blob.arrayBuffer()), EXPORT_DPI);
+      const when = state.mode === 'day' ? state.day : `${state.a}_to_${state.b}`;
+      const name = `daylight_${state.layer}_${when}_${EXPORT_DPI}dpi.png`;
+      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([out], { type: 'image/png' })); a.download = name;
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      toast(`Saved ${name} (${Wo} × ${Ho} px, ${(out.length / 1048576).toFixed(1)} MB, ${((performance.now() - t0) / 1000).toFixed(0)} s)`, false, 6000);
+      return { name, Wo, Ho, bytes: out.length, bytesArr: out };
+    } catch (err) {
+      console.error(err); toast('Export failed: ' + err.message, true, 8000);
+    } finally { exporting = false; btn.disabled = false; }
   }
 
   function fitDomain(animate = false) {      // zoom/centre on the projected extent of the data domain
@@ -1109,6 +1475,7 @@
       zoneAtGrid[i * NC + j] = z < 0 ? 0 : z;
     }
     basemap = JSON.parse(new TextDecoder().decode(await fetchGz('data/basemap.json.gz')));
+    buildLandMask();
 
     const view = readHash();
     map = L.map('map', { crs: LCC_CRS, center: [40, -96], zoom: 1, minZoom: 0, maxZoom: 7, zoomSnap: 0.25, zoomDelta: 0.5, wheelPxPerZoomLevel: 90,
@@ -1155,6 +1522,8 @@
     $('opacity').oninput = () => { state.opacity = +$('opacity').value; fieldLayer.setOpacity(state.opacity); };
     $('style').onchange = () => { state.style = $('style').value; applyStyle(); writeHash(); };
     $('reset').onclick = () => fitDomain(true);
+    $('expBtn').onclick = () => exportPNG();
+    window.__exportPNG = exportPNG;
     $('panel-toggle').onclick = () => { const h = $('panel').classList.toggle('hidden'); $('panel-toggle').setAttribute('aria-expanded', String(!h)); placeLabels(); };
     if (window.innerWidth < 760) $('panel').classList.add('hidden');
 

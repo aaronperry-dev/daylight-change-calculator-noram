@@ -152,3 +152,7 @@ body { color: var(--fg); background: #cfd8e3; overflow: hidden; }
 .extmk .lbl.l { right: 12px; border-right: 3px solid #e00000; text-align: right; }
 .extmk .lbl .k { color: #a30000; font-weight: 600; font-size: 10.5px; text-transform: uppercase; letter-spacing: .03em; }
 .extmk .lbl .t { font-size: 13px; }
+#stats .sub { font-size: 10.5px; color: #5a6573; margin-top: 1px; }
+#panel button#expBtn { margin-top: 6px; width: 100%; font: inherit; font-size: 13px; padding: 6px; border: 1px solid var(--accent); border-radius: 5px; background: var(--accent); color: #fff; cursor: pointer; }
+#panel button#expBtn:hover { filter: brightness(1.1); }
+#panel button#expBtn:disabled { opacity: .6; cursor: progress; }
