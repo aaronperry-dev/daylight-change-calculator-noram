@@ -34,6 +34,19 @@ body { color: var(--fg); background: #cfd8e3; overflow: hidden; }
 #panel-toggle { top: 10px; left: 10px; }
 #reset { top: 80px; right: 10px; }
 
+/* ---- 3D globe (sits over the flat map, which keeps running underneath) */
+#globe { position: absolute; inset: 0; z-index: 1; background: #96a3b8; }
+body.globe #map { visibility: hidden; z-index: 0; }       /* z-index keeps the flat map's own layers underneath */
+body.globe #stats { display: none; }
+body.globe #reset { top: 116px; }
+body.globe #viewBtn { top: 156px; }
+.globe-labels { position: absolute; left: 0; top: 0; z-index: 1; pointer-events: none; }
+#globe .maplibregl-popup { z-index: 3; }
+#globe .maplibregl-popup-content { padding: 4px 8px 6px; border-radius: 8px; color: var(--fg); }
+#globe .maplibregl-ctrl-attrib { font-size: 10.5px; }
+#viewBtn { position: absolute; z-index: 900; top: 120px; right: 10px; width: 34px; height: 34px; padding: 0; cursor: pointer; color: var(--fg); display: flex; align-items: center; justify-content: center; }
+#viewBtn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+
 /* ---- control panel: fixed header and download footer, scrolling options between */
 #panel {
   position: absolute; z-index: 850; top: 52px; left: 10px; width: 300px; max-height: calc(100% - 62px);
@@ -169,4 +182,7 @@ body { color: var(--fg); background: #cfd8e3; overflow: hidden; }
   .leaflet-control-scale { display: none; }
   .leaflet-control-attribution { font-size: 9px; max-width: 100vw; text-align: center; }
   #status { top: 96px; }
+  body.globe #legend { bottom: 62px; }
+  #globe .maplibregl-ctrl-attrib { font-size: 9px; text-align: center; }
+  #globe .maplibregl-ctrl-scale { display: none; }
 }

@@ -31,11 +31,34 @@ Pan/zoom map of **daylight hours gained or lost between any two dates**, recreat
   (e.g. 2026-10-31 → 2026-11-01 shows about −59 min over the U.S. and Canada, with crisp edges at the zone borders). Untick
   "Apply time zones & DST" to see the shift in mean solar time instead.
 
-Everything is static: `index.html` + `assets/` + `data/`. Leaflet is vendored in `vendor/`.
+Everything is static: `index.html` + `assets/` + `data/`. Leaflet and MapLibre GL are vendored in `vendor/`.
 The map uses a **Lambert Conformal Conic** projection like the notebook (central meridian 96°W, standard
 parallels 33°/45°N, spherical), drawn in Leaflet with a custom CRS. The basemap (land, lakes, coastline, state/province
 lines, borders) is a small vector file, `data/basemap.json.gz`, built from Natural Earth 1:50m for the **whole world** (north of 60°S; the sun grid itself is North America only; the Lambert cone is cut at 84°E, so eastern Russia, Asia and the western Aleutians are placed beside Alaska) by
 `scripts/build_basemap.py` (needs `shapely`; the generated file is already committed). Colours are ColorBrewer classes (see above). No external tile servers are used.
+
+## 3D globe
+
+The *Flat map | 3D globe* switch (also the globe button on the map) shows the same field on a spinnable globe
+(`assets/globe.js`, MapLibre GL 5.24.1, loaded only when the globe is first opened). It uses the same basemap styles
+as the flat map (Light, Green / blue, Dark). Drag to spin, scroll to zoom, right-drag or Ctrl-drag to tilt and rotate.
+The sun data still covers North America only; the rest of the globe is plain basemap. *Download PNG* in this view
+exports the globe as seen from the current angle; it takes longer than a flat-map export (about 20 s with software
+graphics). The globe needs WebGL.
+
+## State, province and country names
+
+*State, province and country names* (under *Labels and lines*) labels the flat map, the globe and exports. Tooltips,
+popups and zoomed-in exports also say which region is shown, and zoomed exports add a locator inset. Place names in the
+extreme-value labels are taken from the same region and time zone as the point where possible.
+
+The files behind this (`data/regions.bin.gz`, `data/regions.json.gz`, `data/detail.json.gz`: US states, Canadian
+provinces and Mexican states, countries elsewhere, plus finer coastlines and borders for close zooms) are built from
+Natural Earth 1:10m by `scripts/build_admin.py` (needs `shapely` and `numpy`):
+
+```bash
+python scripts/build_admin.py --data data --cache scripts/.ne_cache
+```
 
 ## Deploy
 
@@ -45,7 +68,7 @@ lines, borders) is a small vector file, `data/basemap.json.gz`, built from Natur
 
 Local preview: `python3 -m http.server 8000` and open <http://localhost:8000>.
 
-Shareable views: the URL hash stores dates, layer, time-zone toggle, basemap and map position.
+Shareable views: the URL hash stores dates, layer, time-zone toggle, basemap, map position and, for the globe, the view angle.
 
 ## Regenerate / extend the data
 
@@ -83,7 +106,7 @@ Rise/set are stored as minutes × 100 relative to nominal local mean solar noon
 ## Credits
 
 Data compiled and map created by Aaron Perry (aaronperry-dev.github.io). Generated using PyEphem.
-Map library: [Leaflet](https://leafletjs.com) (BSD-2). Basemap: [Natural Earth](https://www.naturalearthdata.com) (public domain).
+Map libraries: [Leaflet](https://leafletjs.com) (BSD-2) and [MapLibre GL JS](https://maplibre.org) (BSD-3). Basemap: [Natural Earth](https://www.naturalearthdata.com) (public domain).
 Places: [GeoNames](https://www.geonames.org) (CC BY 4.0). Colours: [ColorBrewer](https://colorbrewer2.org) (Cynthia Brewer, Apache-2.0) and the Turbo colormap (Google, Apache-2.0).
 
 ## Extremes markers

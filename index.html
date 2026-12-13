@@ -11,11 +11,15 @@
 </head>
 <body class="panel-open">
   <div id="map" aria-label="Daylight change map"></div>
+  <div id="globe" aria-label="Daylight change globe" hidden></div>
 
   <div id="title" class="card"><div id="title1"></div><div id="title2"></div></div>
 
   <button id="panel-toggle" class="card" aria-expanded="true" aria-controls="panel" aria-label="Show or hide controls" title="Show / hide controls">&#9776;</button>
   <button id="reset" class="card" type="button" aria-label="Reset view" title="Reset view">&#8962;</button>
+  <button id="viewBtn" class="card" type="button" aria-pressed="false" aria-label="Switch to the 3D globe" title="Switch to the 3D globe">
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+  </button>
 
   <aside id="panel" class="card">
     <header>
@@ -24,6 +28,14 @@
     </header>
 
     <div class="scroll">
+      <section>
+        <div class="seg" role="radiogroup" aria-label="View">
+          <label><input type="radio" name="view" value="map" checked><span>Flat map</span></label>
+          <label><input type="radio" name="view" value="globe"><span>3D globe</span></label>
+        </div>
+        <p class="hint" id="globeHint" hidden>Drag to spin, scroll to zoom, right-drag (or Ctrl-drag) to tilt and rotate. Sun data covers North America.</p>
+      </section>
+
       <section>
         <div class="seg" role="radiogroup" aria-label="Map type">
           <label><input type="radio" name="mode" value="change" checked><span>Compare two dates</span></label>
@@ -67,6 +79,7 @@
 
       <details>
         <summary>Labels and lines</summary>
+        <label class="opt"><input type="checkbox" id="showRegions" checked> State, province and country names</label>
         <label class="opt"><input type="checkbox" id="showPlaces" checked> Cities and towns</label>
         <label class="opt"><input type="checkbox" id="showPlaceVals"> Values next to towns</label>
         <label class="opt"><input type="checkbox" id="showExt" checked> Mark the highest and lowest values</label>
