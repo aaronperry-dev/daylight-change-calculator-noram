@@ -39,7 +39,9 @@ lines, borders) is a small vector file, `data/basemap.json.gz`, built from Natur
 
 ## 3D globe
 
-The *Flat map | 3D globe* switch (also the globe button on the map) shows the same field on a spinnable globe
+The dashboard opens on the 3D globe, framed on the lower 48 states with about half of Canada and half of Mexico; the home
+button returns to that view and you can scroll out to see the whole globe. The *Flat map | 3D globe* switch (also the
+globe button on the map) moves between the two. The globe shows the same field on a spinnable sphere
 (`assets/globe.js`, MapLibre GL 5.24.1, loaded only when the globe is first opened). It uses the same basemap styles
 as the flat map (Light, Green / blue, Dark). Drag to spin, scroll to zoom, right-drag or Ctrl-drag to tilt and rotate.
 The sun data still covers North America only; the rest of the globe is plain basemap. *Download PNG* in this view
@@ -68,7 +70,8 @@ python scripts/build_admin.py --data data --cache scripts/.ne_cache
 
 Local preview: `python3 -m http.server 8000` and open <http://localhost:8000>.
 
-Shareable views: the URL hash stores dates, layer, time-zone toggle, basemap, map position and, for the globe, the view angle.
+Shareable views: the URL hash stores dates, layer, time-zone toggle, basemap and flat-map position. A link always opens on
+the globe start view.
 
 ## Regenerate / extend the data
 
