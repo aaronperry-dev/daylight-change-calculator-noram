@@ -5,139 +5,142 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Daylight Change Explorer</title>
   <meta name="description" content="Pan/zoom Lambert Conformal map of North American daylight hours gained or lost between two dates, plus sunrise and sunset times for any day or solar event, with local time zones and DST. Gridded with PyEphem using the USNO rise/set convention.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='9' fill='%23f59e0b'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="assets/style.css">
 </head>
-<body>
+<body class="panel-open">
   <div id="map" aria-label="Daylight change map"></div>
 
   <div id="title" class="card"><div id="title1"></div><div id="title2"></div></div>
 
-  <button id="panel-toggle" class="card" aria-expanded="true" aria-controls="panel" title="Show / hide controls">&#9776;</button>
+  <button id="panel-toggle" class="card" aria-expanded="true" aria-controls="panel" aria-label="Show or hide controls" title="Show / hide controls">&#9776;</button>
+  <button id="reset" class="card" type="button" aria-label="Reset view" title="Reset view">&#8962;</button>
 
   <aside id="panel" class="card">
-    <h1>Daylight Change Explorer</h1>
-    <p class="sub">Gridded sunrise/sunset from PyEphem using the U.S. Naval Observatory rise/set convention.</p>
+    <header>
+      <h1>Daylight Change Explorer</h1>
+      <p class="sub">Day length, sunrise and sunset across North America. Hover or tap the map for local values.</p>
+    </header>
 
-    <section>
-      <h2>Map type</h2>
-      <label class="opt"><input type="radio" name="mode" value="change" checked> Change between two dates</label>
-      <label class="opt"><input type="radio" name="mode" value="day"> Sunrise / sunset on one day or solar event</label>
-    </section>
+    <div class="scroll">
+      <section>
+        <div class="seg" role="radiogroup" aria-label="Map type">
+          <label><input type="radio" name="mode" value="change" checked><span>Compare two dates</span></label>
+          <label><input type="radio" name="mode" value="day"><span>Single day</span></label>
+        </div>
+      </section>
 
-    <section>
-      <h2 id="datesHead">Dates</h2>
-      <div class="row" id="rowChange">
-        <label>Start <input type="date" id="dateA"></label>
-        <label>End <input type="date" id="dateB"></label>
-      </div>
-      <div class="row" id="rowDay" hidden>
-        <label>Date <input type="date" id="dateD"></label>
-      </div>
+      <section>
+        <h2 id="datesHead">Dates</h2>
+        <div class="row" id="rowChange">
+          <label>Start <input type="date" id="dateA"></label>
+          <label>End <input type="date" id="dateB"></label>
+        </div>
+        <div class="row" id="rowDay" hidden>
+          <label>Date <input type="date" id="dateD"></label>
+        </div>
+        <div class="row">
+          <select id="preset" aria-label="Date presets"></select>
+          <button id="swap" type="button" title="Swap start and end" aria-label="Swap start and end">&#8646;</button>
+        </div>
+      </section>
+
+      <section>
+        <h2>Show on map</h2>
+        <div id="layersChange">
+          <label class="opt"><input type="radio" name="layer" value="daylight" checked> Daylight gained or lost</label>
+          <label class="opt"><input type="radio" name="layer" value="rise"> Change in sunrise time</label>
+          <label class="opt"><input type="radio" name="layer" value="set"> Change in sunset time</label>
+        </div>
+        <div id="layersDay" hidden>
+          <label class="opt"><input type="radio" name="layer" value="srise"> Sunrise time</label>
+          <label class="opt"><input type="radio" name="layer" value="sset"> Sunset time</label>
+          <label class="opt"><input type="radio" name="layer" value="length"> Length of day</label>
+        </div>
+      </section>
+
+      <section id="tzSection" hidden>
+        <label class="opt"><input type="checkbox" id="useTz" checked> <span id="tzLabel">Local clock time (time zones &amp; DST)</span></label>
+        <p class="hint" id="tzHint"></p>
+      </section>
+
+      <details>
+        <summary>Labels and lines</summary>
+        <label class="opt"><input type="checkbox" id="showPlaces" checked> Cities and towns</label>
+        <label class="opt"><input type="checkbox" id="showPlaceVals"> Values next to towns</label>
+        <label class="opt"><input type="checkbox" id="showExt" checked> Mark the highest and lowest values</label>
+        <label class="opt"><input type="checkbox" id="showTzLines" checked> Time-zone boundaries</label>
+        <label class="opt"><input type="checkbox" id="showLines" checked> Contour lines</label>
+        <label class="opt"><input type="checkbox" id="showLabels" checked> Contour labels</label>
+        <label class="opt">Contour spacing
+          <select id="density"><option value="-1">Finer</option><option value="0" selected>Match colours</option><option value="1">Coarser</option></select>
+        </label>
+        <label class="opt"><input type="checkbox" id="showHover" checked> Hover details</label>
+      </details>
+
+      <details>
+        <summary>Appearance</summary>
+        <label class="opt">Basemap
+          <select id="style">
+            <option value="light">Light</option>
+            <option value="original">Green / blue</option>
+            <option value="dark">Dark</option>
+          </select>
+        </label>
+        <label class="opt">Colours
+          <select id="ramp">
+            <option value="turbo">Turbo (rainbow)</option>
+            <option value="spectral">Spectral</option>
+            <option value="brewer">ColorBrewer per product</option>
+          </select>
+        </label>
+        <label class="opt">Colour steps
+          <select id="scheme">
+            <option value="bins">Fit to the data</option>
+            <option value="classes">Fixed hour bands</option>
+          </select>
+        </label>
+        <label class="opt">Colour opacity <input type="range" id="opacity" min="0.1" max="1" step="0.05" value="1"></label>
+      </details>
+
+      <details>
+        <summary>About the data</summary>
+        <p class="hint" id="about"></p>
+      </details>
+    </div>
+
+    <footer>
       <div class="row">
-        <select id="preset" aria-label="Date presets"></select>
-        <button id="swap" type="button" title="Swap start and end">&#8646;</button>
+        <label>Page size
+          <select id="expSize">
+            <option value="letter">US Letter</option>
+            <option value="tabloid">Tabloid</option>
+            <option value="a4">A4</option>
+            <option value="view">Fit to map</option>
+          </select>
+        </label>
+        <label>Map area
+          <select id="expFrame">
+            <option value="auto">Automatic</option>
+            <option value="view">Current view</option>
+            <option value="domain">Whole map</option>
+          </select>
+        </label>
       </div>
-    </section>
-
-    <section>
-      <h2>Layer</h2>
-      <div id="layersChange">
-        <label class="opt"><input type="radio" name="layer" value="daylight" checked> Daylight hours gained / lost</label>
-        <label class="opt"><input type="radio" name="layer" value="rise"> Sunrise clock-time shift</label>
-        <label class="opt"><input type="radio" name="layer" value="set"> Sunset clock-time shift</label>
-      </div>
-      <div id="layersDay" hidden>
-        <label class="opt"><input type="radio" name="layer" value="srise"> Sunrise time</label>
-        <label class="opt"><input type="radio" name="layer" value="sset"> Sunset time</label>
-        <label class="opt"><input type="radio" name="layer" value="length"> Length of day</label>
-      </div>
-    </section>
-
-    <section>
-      <h2>Time zones</h2>
-      <label class="opt"><input type="checkbox" id="useTz" checked> <span id="tzLabel">Apply time zones &amp; DST (local clock time)</span></label>
-      <p class="hint" id="tzHint"></p>
-    </section>
-
-    <section>
-      <h2>Map features</h2>
-      <label class="opt"><input type="checkbox" id="showPlaces" checked> Cities &amp; towns (more as you zoom in)</label>
-      <label class="opt"><input type="checkbox" id="showPlaceVals"> Show map value at each place</label>
-      <label class="opt"><input type="checkbox" id="showTzLines" checked> Time-zone boundaries</label>
-      <label class="opt"><input type="checkbox" id="showExt" checked> Red dots at earliest / latest (max / min)</label>
-      <label class="opt"><input type="checkbox" id="showHover" checked> Hover tooltip (zone, time, value)</label>
-    </section>
-
-    <section>
-      <h2>Contours</h2>
-      <label class="opt"><input type="checkbox" id="showLines" checked> Contour lines</label>
-      <label class="opt"><input type="checkbox" id="showLabels" checked> Line labels</label>
-      <label class="opt">Density
-        <select id="density"><option value="-1">Finer</option><option value="0" selected>Auto</option><option value="1">Coarser</option></select>
-      </label>
-    </section>
-
-    <section>
-      <h2>Display</h2>
-      <label class="opt">Overlay opacity <input type="range" id="opacity" min="0.1" max="1" step="0.05" value="1"></label>
-      <label class="opt">Basemap style
-        <select id="style">
-          <option value="original">Original (green / blue)</option>
-          <option value="light">Light</option>
-          <option value="dark">Dark</option>
-        </select>
-      </label>
-      <label class="opt">Colour ramp
-        <select id="ramp">
-          <option value="turbo">Turbo (rainbow)</option>
-          <option value="spectral">ColorBrewer Spectral (rainbow)</option>
-          <option value="brewer">ColorBrewer, per product</option>
-        </select>
-      </label>
-      <label class="opt">Colour classes
-        <select id="scheme">
-          <option value="bins">Bins across the range</option>
-          <option value="classes">Fixed hour bands</option>
-        </select>
-      </label>
-      <button id="reset" type="button">Reset view</button>
-    </section>
-
-    <section>
-      <h2>Export image</h2>
-      <label class="opt">Page size
-        <select id="expSize">
-          <option value="letter">US Letter, landscape (11 × 8.5 in)</option>
-          <option value="tabloid">Tabloid, landscape (17 × 11 in)</option>
-          <option value="a4">A4, landscape (11.7 × 8.3 in)</option>
-          <option value="view">Shape of the current view (11 in wide)</option>
-        </select>
-      </label>
-      <button id="expBtn" type="button">Export current map as PNG (300 DPI)</button>
-      <p class="hint">Re-draws the map you are looking at (layer, dates, zoom, options) as a print-quality image, e.g. 3300 × 2550 px for Letter. Large pages take a few seconds.</p>
-    </section>
-
-    <details>
-      <summary>About the data</summary>
-      <p class="hint" id="about"></p>
-    </details>
+      <button id="expBtn" type="button">Download PNG (300 DPI)</button>
+    </footer>
   </aside>
 
   <div id="legend" class="card">
-    <div class="warm" id="legWarm"></div>
+    <div id="legTitle"></div>
     <div id="bar"></div>
     <div id="ticks"></div>
-    <div class="dark" id="legDark"></div>
+    <div id="legEnds"><span id="legLow"></span><span id="legHigh"></span></div>
     <div id="legNote"></div>
   </div>
 
-  <div id="stats" class="card"></div>
-
-  <div id="credit" class="card">
-    Generated using PyEphem<br>
-    Data compiled and map created by Aaron Perry (<a href="https://aaronperry-dev.github.io" target="_blank" rel="noopener">aaronperry-dev.github.io</a>)
-  </div>
+  <div id="stats" class="card" hidden></div>
 
   <div id="tip" role="tooltip"></div>
 

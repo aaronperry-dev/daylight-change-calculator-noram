@@ -15,7 +15,7 @@ Pan/zoom map of **daylight hours gained or lost between any two dates**, recreat
   Today / Tomorrow / each solstice and equinox. Regions where the Sun stays down (or up) all day are drawn grey (or pale yellow).
   Colours: default is the **Turbo** rainbow (value-direct: warm = higher). Also available: ColorBrewer Spectral (rainbow) and **ColorBrewer palettes chosen per product**: daylight lost → YlOrBr, gained → YlGnBu, mixed → BrBG (diverging);
   length of day → YlOrRd; sunrise time → PuBu; sunset time → OrRd; clock-time shifts → Oranges / Purples, or PuOr (diverging) when both signs occur.
-  Choose binned-to-range classes or fixed hour bands (< 0.75 h … > 3.5 h, with contours on the band edges).
+  Colour classes break at round values (hour steps widen toward the Arctic) and contour lines follow the class edges; fixed hour bands (< 0.75 h … > 3.5 h) are also available.
 * **Cities & towns** (about 40,000 GeoNames places: every place ≥ 1,000 people in the North America grid, ≥ 25,000 elsewhere)
   appear progressively as you zoom in, largest first with overlap avoidance; optionally each shows the map value.
   Built by `scripts/build_places.js` from the `all-the-cities` npm package (GeoNames, CC BY 4.0).
@@ -88,8 +88,11 @@ Places: [GeoNames](https://www.geonames.org) (CC BY 4.0). Colours: [ColorBrewer]
 
 ## Extremes markers
 
-Red dots mark where the visible map area reaches its earliest / latest value **over land** (ocean and lakes are excluded, using the basemap polygons; the Earliest/Latest box in the corner is land-only too) (or, for change layers, the largest / smallest change), labelled with the nearest place name and the value. Toggle them under *Map features*. Far from any town the label reads e.g. "850 km N of Paramaribo, SR".
+Red dots mark the highest and lowest values **over land** in the visible map area (ocean and lakes are excluded using the basemap polygons), labelled with the nearest place name and the value. If both round to the same value, one dot reads *Same across this area*. Toggle them under *Labels and lines*; with them off, a small box at the lower right gives the same two values. Far from any town the label reads e.g. "850 km N of Paramaribo, SR".
 
 ## Image export (300 DPI)
 
-*Export image* in the side panel re-draws the current map (layer, dates, zoom, ramp, basemap style, contours, time-zone lines, towns, red dots, title, legend, credits) straight to a canvas at 300 DPI and downloads a PNG whose metadata says 300 DPI (pHYs chunk). Page sizes: US Letter 3300 x 2550 px, Tabloid 5100 x 3300 px, A4, or the shape of the current view (11 in wide). The current view (minus the side panel) is fitted into the page; text and line widths scale with the page so the layout matches the screen. Everything is vector-drawn or rendered per pixel at full resolution, so nothing is upscaled.
+*Download PNG* at the bottom of the side panel draws a print layout at 300 DPI (metadata included): title and dates, a framed map with scale bar,
+a colour bar with every class edge labelled, a symbol key, and a source and credit line. Page sizes: US Letter 3300 x 2550 px, Tabloid 5100 x 3300 px,
+A4, or *Fit to map* (11 in wide, height follows the map). *Map area* chooses the whole gridded domain or the current view; *Automatic* uses the whole
+domain unless you have zoomed in. Town names are limited to the data domain.
