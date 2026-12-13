@@ -17,7 +17,7 @@
     a: '2025-08-20', b: '2025-09-22',        // default reproduces the original plot
     day: '',                                 // single-day mode date (defaults to today)
     layer: 'daylight', tz: true, style: 'light', scheme: 'bins', ramp: 'turbo',
-    places: true, placeVals: false, regions: true, view: 'map', tzLines: true, hover: true, ext: true,
+    places: true, placeVals: false, regions: true, view: 'globe', tzLines: true, hover: true, ext: true,
     lines: true, labels: true, cities: false, density: 0, opacity: 1,
   };
 
@@ -1755,7 +1755,7 @@
     clearTimeout(hashTimer);
     hashTimer = setTimeout(() => {
       const c = map.getCenter();
-      const h = `m=${state.mode}&a=${state.a}&b=${state.b}&d=${state.day}&l=${state.layer}&tz=${state.tz ? 1 : 0}&st=${state.style}&sc=${state.scheme}&rp=${state.ramp}&pl=${state.places ? 1 : 0}&pv=${state.placeVals ? 1 : 0}&zl=${state.tzLines ? 1 : 0}&ho=${state.hover ? 1 : 0}&ex=${state.ext ? 1 : 0}&rg=${state.regions ? 1 : 0}&vw=${state.view}${globe && globe.camera() ? `&g=${globe.camera().join(',')}` : ''}&v=${c.lat.toFixed(2)},${c.lng.toFixed(2)},${map.getZoom()}`;
+      const h = `m=${state.mode}&a=${state.a}&b=${state.b}&d=${state.day}&l=${state.layer}&tz=${state.tz ? 1 : 0}&st=${state.style}&sc=${state.scheme}&rp=${state.ramp}&pl=${state.places ? 1 : 0}&pv=${state.placeVals ? 1 : 0}&zl=${state.tzLines ? 1 : 0}&ho=${state.hover ? 1 : 0}&ex=${state.ext ? 1 : 0}&rg=${state.regions ? 1 : 0}&v=${c.lat.toFixed(2)},${c.lng.toFixed(2)},${map.getZoom()}`;
       history.replaceState(null, '', '#' + h);
     }, 300);
   }
@@ -1775,8 +1775,6 @@
     if (['bins', 'classes'].includes(p.get('sc'))) state.scheme = p.get('sc');
     if (['turbo', 'spectral', 'brewer'].includes(p.get('rp'))) state.ramp = p.get('rp');
     for (const [k, key] of [['pl', 'places'], ['pv', 'placeVals'], ['zl', 'tzLines'], ['ho', 'hover'], ['ex', 'ext'], ['rg', 'regions']]) if (p.get(k) !== null) state[key] = p.get(k) === '1';
-    if (p.get('vw') === 'globe') state.view = 'globe';
-    if (p.get('g')) { const g = p.get('g').split(',').map(Number); if (g.length === 5 && g.every(isFinite)) globeCamera = { center: [g[1], g[0]], zoom: g[2], bearing: g[3], pitch: g[4] }; }
     if (p.get('v')) { const v = p.get('v').split(',').map(Number); if (v.length === 3 && v.every(isFinite)) view = v; }
     return view;
   }
@@ -1842,7 +1840,7 @@
   }
 
   // ------------------------------------------------------------------ flat map <-> globe
-  let globeCamera = null, mapLibre = null;
+  let mapLibre = null;
   const loadMapLibre = () => mapLibre || (mapLibre = new Promise((ok, no) => {
     const add = (tag, props) => { const el = document.head.appendChild(Object.assign(document.createElement(tag), props)); el.onerror = () => { mapLibre = null; no(new Error(`could not load ${props.src || props.href}`)); }; return el; };
     const css = add('link', { rel: 'stylesheet', href: 'vendor/maplibre/maplibre-gl.css' });
@@ -1880,7 +1878,7 @@
         await loadMapLibre();
         if (!globe) globe = window.createGlobe(globeApi());
         if (state.view !== 'globe') return;
-        await globe.show(globeCamera);
+        await globe.show();
         $('status').className = '';
       } catch (err) {
         console.warn('globe', err);
@@ -1916,6 +1914,7 @@
     buildLandMask();
 
     const view = readHash();
+    applyViewUI();          // every visit starts on the globe, so the flat map never flashes up first
     if (window.innerWidth < 760) $('panel').classList.add('hidden');
     document.body.classList.toggle('panel-open', !$('panel').classList.contains('hidden'));
     map = L.map('map', { crs: LCC_CRS, center: [40, -96], zoom: 1, minZoom: 0, maxZoom: 7, zoomSnap: 0.25, zoomDelta: 0.5, wheelPxPerZoomLevel: 90,
@@ -1987,7 +1986,7 @@
     map.on('zoomstart', () => { if (placesCanvas) placesCanvas.style.visibility = 'hidden'; });
     await refresh();
     window.__map = map;
-    if (state.view === 'globe') { await loadAdmin().catch(() => {}); await setView('globe'); } else applyViewUI();
+    if (state.view === 'globe') { await loadAdmin().catch(() => {}); await setView('globe'); }
     window.__globe = () => globe && globe.map; window.__ready = true;
     loadPlaces().catch((e) => console.warn('places', e));
     loadTzLines().then(syncGlobe).catch((e) => console.warn('tz lines', e));

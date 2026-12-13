@@ -220,7 +220,20 @@ window.createGlobe = function createGlobe(A) {
     const v = A.visibleRect(), h = host.clientHeight;
     return { left: v.x0, right: 0, top: v.y0, bottom: Math.max(0, h - v.y1) };
   }
-  function homeCamera() {                      // North America, the whole disc visible
+  // Start view (and the home button): the lower 48, north to about half of Canada (60°N) and south to about half of Mexico (23°N).
+  const HOME = { lon: -96, lat: 42.5, west: -125, east: -66.5, south: 23, north: 60 };
+  function homeCamera() {
+    const v = A.visibleRect(), sin0 = Math.sin(HOME.lat * D2R), cos0 = Math.cos(HOME.lat * D2R);
+    let xmax = 0, ymin = Infinity, ymax = -Infinity;      // extent of that box on a globe of radius 1
+    for (let i = 0; i <= 20; i++) for (let j = 0; j <= 20; j++) {
+      const lat = (HOME.south + (HOME.north - HOME.south) * i / 20) * D2R, dl = (HOME.west + (HOME.east - HOME.west) * j / 20 - HOME.lon) * D2R;
+      const x = Math.cos(lat) * Math.sin(dl), y = cos0 * Math.sin(lat) - sin0 * Math.cos(lat) * Math.cos(dl);
+      xmax = Math.max(xmax, Math.abs(x)); ymin = Math.min(ymin, y); ymax = Math.max(ymax, y);
+    }
+    const r = Math.min((v.x1 - v.x0) / (2 * xmax), (v.y1 - v.y0) / (ymax - ymin)), lat = HOME.lat + (ymin + ymax) / 2 / D2R;
+    return { center: [HOME.lon, lat], zoom: Math.log2(r * 2 * Math.PI * Math.cos(lat * D2R) / 512), bearing: 0, pitch: 0 };
+  }
+  function fullCamera() {                      // North America with the whole disc visible ("Whole globe" export)
     const v = A.visibleRect(), lat = 45, r = 0.51 * Math.min(v.x1 - v.x0, (v.y1 - v.y0) * 1.12);
     return { center: [-100, lat], zoom: Math.log2(r * 2 * Math.PI * Math.cos(lat * D2R) / 512), bearing: 0, pitch: 0 };
   }
@@ -233,9 +246,9 @@ window.createGlobe = function createGlobe(A) {
     return best === null ? null : { name: places.name[best], reg: places.reg[best], pop: places.pop[best] };
   }
 
-  function create(camera) {
+  function create() {
     return new Promise((ok, no) => {
-      map = new ML.Map({ container: host, style: buildStyle(256), ...(camera || homeCamera()), maxZoom: 8.5, minZoom: 0.2, maxPitch: 60, attributionControl: false, fadeDuration: 0 });
+      map = new ML.Map({ container: host, style: buildStyle(256), ...homeCamera(), maxZoom: 8.5, minZoom: 0.2, maxPitch: 60, attributionControl: false, fadeDuration: 0 });
       map.addControl(new ML.NavigationControl({ visualizePitch: true }), 'top-right');
       map.addControl(new ML.AttributionControl({ compact: false, customAttribution:
         'Generated using PyEphem · Data compiled and map created by Aaron Perry (<a href="https://aaronperry-dev.github.io" target="_blank" rel="noopener">aaronperry-dev.github.io</a>) · Natural Earth · GeoNames (CC BY 4.0) · MapLibre' }), 'bottom-right');
@@ -334,7 +347,7 @@ window.createGlobe = function createGlobe(A) {
 
   async function renderExport(Wo, Ho, progress) {
     const home = $('expFrame').value === 'domain', v = A.visibleRect();
-    const base = home ? homeCamera() : { center: map.getCenter(), zoom: map.getZoom(), bearing: map.getBearing(), pitch: map.getPitch() };
+    const base = home ? fullCamera() : { center: map.getCenter(), zoom: map.getZoom(), bearing: map.getBearing(), pitch: map.getPitch() };
     const vw = v.x1 - v.x0, vh = v.y1 - v.y0;
     const closeUp = !!A.admin() && vw * metresPerPixel(map) < 5.5e6 && !home;
     const { s, pt, M, header, bottom } = A.pageChrome(Wo, closeUp);
@@ -405,9 +418,9 @@ window.createGlobe = function createGlobe(A) {
   function exportAspect() { const v = A.visibleRect(); return (v.y1 - v.y0) / (v.x1 - v.x0); }
 
   return {
-    async show(camera) {
+    async show() {
       host.hidden = false;
-      if (!map) await create(camera);
+      if (!map) await create();
       map.resize(); map.setPadding(padding()); update(); relayout();
     },
     hide() { host.hidden = true; if (popup) popup.remove(); },
@@ -416,7 +429,6 @@ window.createGlobe = function createGlobe(A) {
     resetPadding() { if (map) { map.setPadding(padding()); relayout(); } },
     home() { map.easeTo({ ...homeCamera(), duration: 900 }); },
     special: () => A.specialInView(A.visibleRect(), map ? inverseOf(map) : () => null),
-    camera() { if (!map) return null; const c = map.getCenter(); return [c.lat.toFixed(2), c.lng.toFixed(2), map.getZoom().toFixed(2), map.getBearing().toFixed(0), map.getPitch().toFixed(0)]; },
     get map() { return map; },
   };
 };

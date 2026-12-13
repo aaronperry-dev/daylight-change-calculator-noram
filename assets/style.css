@@ -36,6 +36,7 @@ body { color: var(--fg); background: #cfd8e3; overflow: hidden; }
 
 /* ---- 3D globe (sits over the flat map, which keeps running underneath) */
 #globe { position: absolute; inset: 0; z-index: 1; background: #96a3b8; }
+body.globe { background: #96a3b8; }
 body.globe #map { visibility: hidden; z-index: 0; }       /* z-index keeps the flat map's own layers underneath */
 body.globe #stats { display: none; }
 body.globe #reset { top: 116px; }
